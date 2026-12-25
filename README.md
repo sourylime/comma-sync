@@ -2,264 +2,200 @@
 
 [![CI](https://github.com/sourylime/comma-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/sourylime/comma-sync/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Roadmap](https://img.shields.io/badge/Roadmap-see%20plan-brightgreen.svg)](ROADMAP.md)
 
-Pull dashcam footage off your [comma](https://comma.ai) device over your local network and
-stitch each drive into a single playable video — **with audio** — without uploading anything
-to the cloud. One native app for **macOS, Linux, and Windows**.
+Get the dashcam footage off your [comma](https://comma.ai) and turn every drive into videos you
+can watch, with sound. It works over your own network, and your videos are never uploaded
+anywhere.
 
-comma/openpilot store footage as one-minute **segments** of raw HEVC, split per camera,
-in `/data/media/0/realdata/` on the device. Getting a watchable video out normally means
-SSH, `scp`, and manual `ffmpeg` work. Comma Sync does it all for you:
+**[Download for macOS, Linux or Windows](https://github.com/sourylime/comma-sync/releases/latest)**
+· [How to install](#install) · [What's new in 2.0](#whats-new-in-20)
 
-![Comma Sync demo](docs/demo.gif)
+![Comma Sync finding drives, downloading them and making the videos](docs/demo.gif)
 
-### Screenshots
+*The pictures on this page show example drives.*
 
-| Index Drives | Sync in progress |
+## What it does
+
+- **Finds your comma by itself** when it's on the same network as your computer.
+- **Downloads only new drives**, checks every file against the comma's copy, and carries on where
+  it stopped if the connection drops.
+- **Makes one video per camera** (road, wide and driver) for each drive, with the microphone's
+  sound in sync.
+- **Lists every drive** on the comma and on your computer, and shows which ones are synced.
+- **Makes extra videos** if you want them: several cameras in one picture, 360° or 180° for VR
+  headsets, or vertical for phones.
+- **Draws a map of each drive**, if you turn that on.
+
+| Your drives | A sync at work |
 |:---:|:---:|
-| ![Index Drives — browse and select drives](docs/screenshot-index.png) | ![Sync in progress with live log](docs/screenshot-sync.png) |
-| Browse every drive — on your computer *and* still on the comma — and download some or all. | Live progress bar and log while it pulls and stitches each drive. |
+| ![The list of drives, on the computer and on the comma](docs/screenshot-index.png) | ![A sync making the extra videos while the individual ones can be watched](docs/screenshot-sync.png) |
 
-![Comma Sync in dark mode](docs/screenshot-dark.png)
+## What's new in 2.0
 
-*Follows your system's light or dark appearance. All screenshots use made-up example data — drive names, sizes, and paths are not real.*
+- **A new layout.** Your choices are on the left and progress is on the right, in a window of any
+  size. The list of drives has its own window, and the options you set once are under
+  **Settings…**, including a light or dark look.
+- **Change your mind mid-sync.** Tick or untick extra videos, or switch to downloading everything
+  first, while a sync is running. It follows along from the next step.
+- **Sharper 360° videos, and new 180° ones.** Up to 8K, four times the picture of before. Choose
+  which cameras to see, and a lower quality if your computer is slow.
+- **Watch sooner.** With **Individual videos first**, a switch next to the extra videos, every
+  drive's normal videos are made before the slower extra ones.
+- **Trip maps.** A map of each drive that opens in any PDF viewer, light or dark.
+- **Choose your cameras.** Leaving one out makes the download about a third shorter.
+- **Choose the order.** Oldest first, newest first, or drag the drives into any order. Drives the
+  comma is about to delete go first.
+- **Automatic syncing.** Leave the app open and it can fetch new drives whenever the car gets
+  home.
+- **One-click updates**, if you turn them on.
+- **Faster and safer.** Looking through a big library again takes a second or two, downloads use
+  several connections, and every file is checked.
 
-- 🔍 **Auto-discovers** the device on your WiFi (its IP usually changes every connect).
-- ⬇️ **Pulls only new drives** — a ledger tracks what's done, so nothing re-downloads. It
-  reconnects by itself if the comma drops mid-transfer, and won't stitch a drive that
-  didn't finish downloading.
-- 🎬 **Stitches** each drive into one MP4 per camera (road / wide / driver), named by the
-  recording start time.
-- 🔊 **Adds the microphone audio** when it was recorded — and keeps it in sync. The comma's
-  mic starts recording a few seconds *after* the cameras, which is exactly what makes
-  hand-rolled ffmpeg attempts drift; that gap is measured per drive and put back.
-- 🗂️ **Index of everything, everywhere** — one list merging what's still on the comma, what's
-  on your computer, and what survives only as finished video, with sizes, cameras and length.
-  Each drive is tagged with **where it is** *and* whether it's **already synced**, so a drive
-  that's still on the comma but finished here doesn't look like work you haven't done. Whether
-  a drive has audio is read straight off the comma too, before you download anything.
-- 📊 **Tells you how much is left** — "Drive 3/7" while it works, counting transfers during the
-  download pass and finished drives once stitching starts.
-- ♻️ **Re-sync or re-stitch anything**, even old drives you deleted locally — it pulls them back.
-- 🗑️ **Optional auto-delete of raw chunks** — only after every video you asked for is verified
-  present and playable, so the originals are never thrown away before their replacement exists.
-- 🖥️ **Native app on macOS, Linux, and Windows** — pick folders, watch a progress bar,
-  browse/index every drive, select some/all, and download — with the ability to close it and
-  come back while it keeps working.
+Updating from an older version? Install 2.0 over it. Your folders and choices are kept.
 
-### Optional extra videos
+## Install
 
-Tick any of these and they're built alongside the per-camera files. Each one is rendered
-once and skipped on later runs, so re-stitching a drive is cheap.
+**1. Download the app** from the
+[latest release](https://github.com/sourylime/comma-sync/releases/latest), under **Assets**:
 
-- 🎞️ **Combined multi-angle** — 2 cameras side by side, or 3 with a main angle on top and the
-  other two below. Change the layout and re-render anytime; each layout is kept as its own
-  file. The third slot can be set to **None** for a two-angle side-by-side on a 3-camera drive.
-- 🕶️ **360° VR video** — the wide camera fills the front, the driver camera wraps the rear, and
-  the sharp road camera is laid over the center. Real spherical metadata is written into the
-  file, so headsets and YouTube recognize it as 360° instead of a flat rectangle.
-- 📱 **Vertical video** — a portrait file for phones and socials: the wide and driver cameras
-  stacked, with the road camera sharpening the middle. Choose whether the driver goes on the
-  **top or the bottom** — render both and you get one file of each.
+| Your computer | File |
+|---|---|
+| macOS 14 or newer | `Comma-Sync-macOS.zip` |
+| Windows 10 or 11 | the file ending in `-setup.exe` |
+| Linux | `.deb` (Debian, Ubuntu), `.rpm` (Fedora), or `.AppImage` (any) |
 
-On the 360° and vertical outputs the road camera is overlaid on the wide and **aligned to that
-drive's own footage**, since the true alignment shifts a little between drives with scene depth.
+**2. Open it.** The app is free and isn't signed with a paid certificate, so your computer asks
+once whether you trust it.
 
-> **Already deleted your raw chunks?** Drives that still have their per-camera videos show up
-> in the index as **"videos only"**, and the extra outputs above can be built straight from
-> them — no re-downloading, and it works even if the drive is long gone from the comma.
+- **macOS:** unzip it, drag **Comma Sync** to Applications and open it. When macOS stops it, go to
+  **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- **Windows:** run the installer. If SmartScreen appears, click **More info → Run anyway**.
+- **Linux:** install the package, for example `sudo apt install ./Comma.Sync_*_amd64.deb`. For the
+  AppImage, make it executable with `chmod +x` and run it.
 
-> Tested on a **comma 3X** running [sunnypilot](https://github.com/sunnypilot/sunnypilot).
-> Should also work with stock openpilot and other forks that keep the standard layout.
+**3. On Windows, Fedora or with the AppImage, get ffmpeg**, the free tool that makes the videos.
+Skip this on a Mac, where it's inside the app, and with the `.deb`, which installs it for you.
 
----
+- **Windows:** `winget install Gyan.FFmpeg`, then close and reopen Comma Sync
+- **Fedora:** `sudo dnf install ffmpeg`
+- **AppImage on Debian or Ubuntu:** `sudo apt install ffmpeg`
 
-# Install
+## Connect your comma (once)
 
-Comma Sync is one native app for **macOS, Linux, and Windows**, all on the same engine.
+The comma only lets in computers it knows. It learns them from a
+[GitHub](https://github.com) account, which is free.
 
-### 1. Install ffmpeg (the only dependency)
-
-The app shells out to `ffmpeg`/`ffprobe` to stitch the video — everything else (device
-discovery, SSH, file transfer) is built in. Install it once:
-
-- **macOS:** `brew install ffmpeg`  *(get [Homebrew](https://brew.sh) first if you don't have it)*
-- **Linux:** `sudo apt install ffmpeg` (Debian/Ubuntu) · `sudo dnf install ffmpeg` (Fedora)
-- **Windows:** `winget install Gyan.FFmpeg`, then **close and reopen** your terminal so it's found
-
-### 2. Download it
-
-Grab the latest build for your system from the
-[**Releases page**](https://github.com/sourylime/comma-sync/releases/latest) → **Assets**:
-
-| Your computer | Download |
-|---------------|----------|
-| **macOS** | `Comma-Sync-macOS.zip` |
-| **Linux** | `Comma.Sync_*_amd64.AppImage` (simplest) — or `.deb` / `.rpm` |
-| **Windows** | `Comma.Sync_*_x64-setup.exe` (installer) — or `.msi` |
-
-*(Each OS also has a `SHA256SUMS-*.txt` if you want to verify your download.)*
-
-### 3. Open it
-
-- **macOS:** unzip to get **`Comma Sync.app`** and drag it to Applications. It's a free
-  open-source app (unsigned), so the first time **right-click it → Open**, then click **Open**
-  in the dialog (after that, just double-click).
-- **Linux (AppImage):** `chmod +x Comma.Sync_*_amd64.AppImage` then run it — or install the
-  `.deb` (`sudo apt install ./Comma.Sync_*_amd64.deb`) or `.rpm` (`sudo dnf install ./*.rpm`).
-- **Windows:** run the `*-setup.exe` (or `.msi`). It isn't code-signed yet, so **SmartScreen**
-  may warn — click **More info → Run anyway**.
-
-### 4. Let the app talk to your comma (one-time)
-
-The comma only allows computers whose SSH key is registered to it via a GitHub account.
-
-1. **Make an SSH key.** This is a pair of files your computer uses to prove it's you —
-   you only need to do this once per computer (skip it if you already have a file at
-   `~/.ssh/id_ed25519`).
-   - **macOS:** open **Terminal** (⌘+Space, type "Terminal", press Return).
-   - **Linux:** open your terminal app.
-   - **Windows:** open **PowerShell** (press the Windows key, type "PowerShell", press
-     Enter) — it's built into Windows 10/11, nothing to install.
-
-   Then, in that terminal window, type this and press Return:
+1. **Make a key.** Open Terminal (on Windows: PowerShell), run this, and press Return at every
+   question. Skip it if you already have a key.
    ```
    ssh-keygen -t ed25519
    ```
-   It'll ask **"Enter file in which to save the key"** and **"Enter passphrase"** —
-   just press Return at each prompt to accept the defaults (no passphrase). That
-   creates two files: a private key (never share this one) and a matching `.pub`
-   ("public") file, which is the one you'll copy in the next step:
-   - **macOS / Linux:** `~/.ssh/id_ed25519.pub`
-   - **Windows:** `%USERPROFILE%\.ssh\id_ed25519.pub` (typically
-     `C:\Users\<your username>\.ssh\id_ed25519.pub`)
+2. **Copy the public half of it:**
+   - macOS: `pbcopy < ~/.ssh/id_ed25519.pub`
+   - Windows: `Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub | Set-Clipboard`
+   - Linux: `cat ~/.ssh/id_ed25519.pub`, then select and copy the line it shows
+3. **Add it to GitHub:** go to [github.com/settings/keys](https://github.com/settings/keys), click
+   **New SSH key**, paste, and save.
+4. **On the comma:** go to **Settings → Developer**, turn on **SSH**, and enter your GitHub
+   username.
 
-   That `~` is just shorthand for your home folder, not a real folder to browse to —
-   the easiest way to get the key is straight from the terminal. **To open it** in
-   your OS's default text editor, paste one of these into the same terminal window and
-   press Return:
-   - **macOS:** `open -e ~/.ssh/id_ed25519.pub`
-   - **Linux:** `xdg-open ~/.ssh/id_ed25519.pub`
-   - **Windows (PowerShell):** `notepad $env:USERPROFILE\.ssh\id_ed25519.pub`
+The other file, `id_ed25519` without `.pub`, is the private half. Never share that one.
 
-   Or **skip opening it entirely** and copy the key straight to your clipboard:
-   - **macOS:** `pbcopy < ~/.ssh/id_ed25519.pub`
-   - **Linux:** `xclip -sel clip < ~/.ssh/id_ed25519.pub` (if that command isn't found,
-     install it first: `sudo apt install xclip`, then run it again)
-   - **Windows (PowerShell):** `Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub | Set-Clipboard`
-2. **Add the `.pub` key to a GitHub account.** If you copied it to the clipboard above,
-   just paste it. Otherwise, in the text editor that opened, select all and copy — it's
-   one long line starting with `ssh-ed25519`. Go to
-   [github.com/settings/keys](https://github.com/settings/keys) → **New SSH key**,
-   paste it in, and save. (Don't have a GitHub account? Making one is free at
-   [github.com](https://github.com).)
-3. **On the comma:** Settings → Developer → enable **SSH**, and enter **that GitHub username**.
-   (On sunnypilot it's under the Developer section.)
+## Sync your drives
 
-### 5. Use it
+1. Turn the comma on and put it on the same Wi-Fi as your computer.
+2. Open Comma Sync and choose where to save your videos.
+3. Click **Index Drives** to see what's there.
+4. Click **Sync New** for everything you don't have yet, or pick drives and click **Download
+   Selected**.
 
-1. Make sure the comma is powered on and on the **same WiFi** as your computer.
-2. Open **Comma Sync**, pick where to save videos, and tick any of the extra outputs you
-   want (combined / 360° / vertical).
-3. Click **Index Drives** to see every drive and its size — on the comma *and* already on
-   your computer.
-4. Tick the ones you want (or **Download All**) and watch them transfer. Done!
+With **Download all drives first, then stitch** on in Settings, you can unplug the comma once the
+downloads are complete, and your computer makes the videos on its own. It's on unless you turn it
+off. With it off, each drive's videos are made before the next drive is downloaded, so leave the
+comma connected until the sync is done.
 
-By default every selected drive is **downloaded first**, then everything is rendered
-afterwards — so the comma is finished with as quickly as possible and you can put the car
-away. You can switch to stitching each drive right after it downloads if you prefer.
+## Extra videos
 
-> A **phone hotspot** works fine for this — the transfer stays local between the comma and
-> your computer, so it doesn't use any of your carrier data. A proper **WiFi router** is
-> still the better choice when you have one, since it's generally faster and more stable
-> for long or large drives.
+Tick these in the main window, before or during a sync.
 
----
+| Video | What you get | Cameras it needs |
+|---|---|---|
+| **Combined** | Two or three cameras in one picture, arranged how you like | any two |
+| **360/180** | A video to look around in, for VR headsets | depends on the view, see below |
+| **Vertical** | Wide and driver cameras stacked, for phones | wide and driver |
 
-# Advanced (environment variables)
+On Windows and Linux, an NVIDIA graphics card makes them when it can. If you have more than one
+card, choose which under **Settings → Outputs**.
 
-Under the hood the app runs a single cross-platform **Go core** ([`core/`](core)) that you can
-also run from a terminal:
+They can also be made later, even for drives that are long gone from the comma, as long as you
+still have their normal videos.
 
-| Command | What it does |
-|---------|--------------|
-| `comma-sync discover` | Find the comma and print its IP |
-| `comma-sync list` | List drives on this computer + still on the comma |
-| `comma-sync sync` | Download new drives and stitch them |
-| `comma-sync batch <route…>` | Process several drives in one run (all transfers, then all stitches) |
-| `comma-sync download <route>` | Download one drive's chunks only, no stitching |
-| `comma-sync restitch <route>` | Re-stitch one drive (re-downloads anything missing) |
-| `comma-sync update-check` | Check GitHub for a newer release |
-| `comma-sync version` | Print the core version |
+Once you tick one, an **Individual videos first** switch appears below them. It makes every
+drive's normal videos before any of these, so you can start watching sooner. Turn it off to finish
+one drive at a time.
 
-Add `--json` to `sync`/`batch`/`restitch` for a machine-readable progress stream.
-Behavior is tuned with environment variables:
+### 360/180 for VR headsets
 
-**Where things go**
+Choose what you see when you put the headset on:
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `ROOT` | `./Comma Footage` | Where stitched videos go |
-| `CHUNKS_DIR` | `ROOT/Raw HEVC Chunks` | Where raw chunks are kept |
-| `CLEAN_RAW` | `0` | `1` = delete a drive's chunks once every requested output is verified |
+| View | What's in it | Cameras it needs |
+|---|---|---|
+| **360° all around** | The road in front of you and the cabin behind you | all three |
+| **180° driver** | The driver camera in front of you | driver |
+| **180° wide** | The wide camera in front of you | wide |
+| **180° wide + road** | The wide camera, with the sharper road camera laid over its center | wide and road |
 
-**What gets made**
+And how good it should look:
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `WITH_AUDIO` | `1` | Mux mic audio when present (`0` = video only) |
-| `WITH_COMBINED` | `0` | `1` = also render the combined multi-angle video |
-| `PRIMARY_CAM` / `SECONDARY_CAM` / `TERTIARY_CAM` | `road` / `wide` / `driver` | Combined-video slots (`road`\|`wide`\|`driver`, or `none` for the third) |
-| `WITH_360` | `0` | `1` = also render the 360° VR video (needs all three cameras) |
-| `WITH_VERTICAL` | `0` | `1` = also render the vertical phone video (needs wide + driver) |
-| `VERTICAL_DRIVER_POS` | `bottom` | Which pane the driver camera takes: `bottom`\|`top` |
-| `VERTICAL_FEATHER` | `0` | Pixels to soften the road overlay's edge; `0` = hard edge |
+| Quality | 360° | 180° | Good for |
+|---|---|---|---|
+| **Best** (the default) | 8192 × 4096 | 4096 × 4096, or 5760 × 5760 for wide + road | recent headsets |
+| **High** | 5760 × 2880 | 2880 × 2880 | saving time and space |
+| **Standard** | 4096 × 2048 | 2048 × 2048 | older headsets |
+| **Low** | 2880 × 1440 | 1440 × 1440 | slow computers |
 
-**Transfer & connection**
+**Best** takes about as long to make as the drive itself on a recent Mac, and many times longer on
+an older computer. A 360° video takes up to 45 GB per hour of driving in **Best**, and about 14 GB
+in **Standard**.
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `SYNC_ORDER` | `all-first` | `all-first` downloads everything before stitching; `per-drive` stitches each drive as it lands |
-| `COMMA_IP` | _(empty)_ | Pin a fixed IP instead of auto-discovering |
-| `REMOTE_PORT` | `22` | SSH port (older devices used `8022`) |
-| `SSH_KEY` | `~/.ssh/id_ed25519` | Private key to authenticate with |
-| `AUTO_DISCOVER` | `1` | `0` = skip the subnet scan (which can disturb weak WiFi); relies on mDNS or `COMMA_IP` |
-| `USE_USB` / `USB_PORT` | `0` / `2222` | Transfer over a USB-C/ADB link instead of WiFi (enable ADB on the comma; not faster than WiFi) |
-| `BWLIMIT` | _(none)_ | Cap the transfer rate (e.g. `3m` = 3 MB/s) to lower the comma's power draw if it reboots mid-transfer |
-| `SKIP_LATEST` / `MIN_AGE_SECS` | `1` / `120` | Skip a drive that's still being recorded until it's this many seconds old |
-| `FPS` | `20` | Frame rate of the recorded chunks |
+## Trip maps
 
-> **Legacy:** the original engine was a single bash script,
-> [`comma-sync.sh`](comma-sync.sh) (rsync + ssh + ffmpeg, macOS/Linux only). It's **retired** in
-> favor of the cross-platform app above, but it's kept in the repo for anyone who wants it — and
-> the last script-based release,
-> [v1.0.6](https://github.com/sourylime/comma-sync/releases/tag/v1.0.6), stays downloadable.
+![A trip map of an example drive from EPCOT to Epic Universe in Orlando](docs/trip-map.png)
 
-# Contributing & status
+*An example drive from EPCOT to Epic Universe in Orlando.*
 
-Comma Sync runs on **macOS, Linux, and Windows** from one shared **Go core** — native SSH/SFTP
-and device discovery are built in; only `ffmpeg` is external. The macOS UI is SwiftUI; Linux and
-Windows use a Tauri front-end. Both drive the same core.
+Turn them on under **Settings → Outputs**. Each drive gets a map as a PDF, light, dark or both,
+and a `.gpx` file with the exact track for mapping apps. The streets come from
+[OpenFreeMap](https://openfreemap.org), which sees the area it's asked for but never your track.
+You can turn the streets off too.
 
-Found a bug or want to help? **[Open an issue](https://github.com/sourylime/comma-sync/issues)**,
-or fork the repo, work on a branch, and open a pull request.
+## Updates
 
-# Troubleshooting
+The app tells you when there's a new version. Turn on **Install updates for me** under
+**Settings → About**, and one click plus a confirmation downloads it, checks it, and reopens the
+app. It's off unless you turn it on.
 
-The comma can reboot randomly during transfers, but the app picks back up where it left off and
-eventually gets the whole drive. If it's rebooting often:
+## If something goes wrong
 
-- **Best:** transfer with the **engine running** (alternator → stable harness power), or power the
-  device from a proper **high-current USB-C supply** (not a laptop port or a weak charger). Make
-  sure the cable is fully seated.
-- **Mitigate:** turn on **"Limit speed for weak power sources"** in the app (or set `BWLIMIT=3m`
-  for the CLI) to lower the power draw.
+- **The comma isn't found.** Check that it's on, on the same Wi-Fi, and that SSH is still enabled.
+  If the app still can't find it, enter its address under **Settings → Connection**. The address is
+  on the comma's screen, under **Settings → Network → Advanced**, and looks like `192.168.1.50`.
+- **The comma keeps restarting during a download.** It isn't getting enough power. Keep the engine
+  running or use a strong USB-C charger, or turn on **Limit speed for weak power sources** under
+  **Settings → Connection**. The app picks up where it left off.
+- **Downloads are slow.** The comma's Wi-Fi is the limit. Download fewer cameras, or
+  connect your computer to the router with a cable.
+- **No Wi-Fi around?** A phone hotspot works, and doesn't use your mobile data.
 
-# License
+Anything else? [Open an issue](https://github.com/sourylime/comma-sync/issues).
 
-[MIT](LICENSE) © sourylime — do whatever you like; no warranty.
+## More
 
-### Donations
+- Tested on a comma 3X with [sunnypilot](https://github.com/sunnypilot/sunnypilot). It should work
+  with openpilot and other forks that store drives the same way.
+- [Command line and technical details](docs/advanced.md)
+- [Roadmap](ROADMAP.md). Pull requests are welcome.
 
-Completely optional, but graciously accepted 🙏 — Bitcoin: **[BITCOIN ADDRESS TO BE ADDED]**
+[MIT license](LICENSE) © sourylime. Do whatever you like with it; there's no warranty.
+
+Donations are completely optional and appreciated. Bitcoin: **[BITCOIN ADDRESS TO BE ADDED]**

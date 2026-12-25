@@ -1,82 +1,49 @@
-# Comma Sync GUI (Tauri) — WORK IN PROGRESS
+# Comma Sync for Linux and Windows
 
-A desktop front-end for **Linux and Windows** that drives the [`core`](../core)
-`comma-sync` binary and renders its `--json` progress stream. See
-[../ROADMAP.md](../ROADMAP.md), Phase 2.
-
-> **macOS keeps its native SwiftUI app** ([`../macos-app`](../macos-app)) — it
-> looks and feels nicer than a web view, so this Tauri GUI deliberately targets
-> only Linux and Windows. The UI here mirrors the SwiftUI app's layout and style.
-
-Built on a **separate branch** — `main` is untouched until this is tested on all
-three OSes.
+The desktop app for **Linux and Windows**: a [Tauri](https://tauri.app) shell around the shared
+[`core`](../core), with the same layout and options as the macOS app
+([`../macos-app`](../macos-app), which is native SwiftUI). To install it, see the
+[main README](../README.md#install).
 
 ## Layout
 
 ```
 gui/
-  src/                  static web UI (no bundler — uses Tauri's global API)
-    index.html  styles.css  app.js
-  src-tauri/            Rust shell
-    src/main.rs         commands: pick_folder, list_drives, start_job, cancel_job
-    Cargo.toml  tauri.conf.json  build.rs  capabilities/  icons/
+  src/                 the pages (no bundler: plain modules on Tauri's global API)
+    index.html  main.js          main window: folders, cameras, extra videos, the run
+    drives.html  drives.js       the list of drives, and putting a sync in order
+    settings.html  settings.js   Settings
+    common.js                    settings, what the core is told, wording
+    theme.js  styles.css
+  src-tauri/           the Rust shell
+    src/main.rs        windows, tray, dialogs, quitting
+    src/jobs.rs        running the core: syncs, scans, logs, the update check
+    src/system.rs      folders, notifications, battery, thumbnails, opening at login
 ```
 
-The Rust side spawns the `comma-sync` core and forwards its events to the UI
-(`core-event` = JSON progress line, `core-stderr`, `core-done`). It finds the core
-via `$COMMA_SYNC_BIN`, then next to the app, then `PATH`. In the packaged
-installers the core ships **bundled as a Tauri sidecar** right next to the app, so
-end users don't install it separately.
+The main window is always there (closed to the tray, it is only hidden) and keeps track of the
+run; the other two show what it tells them. Settings live in the web view's `localStorage`,
+under the names 1.3.0 used, so updates keep them.
 
-## Download & install (Linux / Windows)
+The core is found through `$COMMA_SYNC_BIN`, then next to the app (where the installers put
+it), then on `PATH`. Its `--json` lines go to the main window as they come. A run is stopped by
+closing the core's standard input, which works the same on both systems.
 
-Every push to this branch builds installers in CI. Grab them from the latest
-**[Actions run](https://github.com/sourylime/comma-sync/actions)** → the
-`comma-sync-gui-ubuntu-latest` / `comma-sync-gui-windows-latest` artifacts:
+## Build it yourself
 
-- **Linux:** `.AppImage` (chmod +x and run) or `.deb` (`sudo apt install ./*.deb`).
-- **Windows:** `.msi` (or NSIS `*-setup.exe`).
-
-**One runtime dependency:** `ffmpeg`/`ffprobe` must be installed (the core shells
-out to them for stitching). Everything else — SSH/SFTP transfer, discovery — is
-native in the core, no `rsync`/`ssh` needed.
-
-- Linux: `sudo apt install ffmpeg` (Debian/Ubuntu) or `sudo dnf install ffmpeg`.
-- Windows: `winget install Gyan.FFmpeg` (or `choco install ffmpeg`), then reopen
-  your terminal so it's on `PATH`.
-
-## Build from source (dev)
-
-Prereqs: Rust (`https://rustup.rs`), Go, and the Tauri v2 system deps for your OS
-(see https://tauri.app/start/prerequisites/ — on Linux: `webkit2gtk-4.1`, GTK,
-librsvg, patchelf, appindicator), plus `ffmpeg`/`ffprobe` at runtime.
-
-Because the core is wired in as a sidecar (`externalBin`), build it for your
-machine **before** running/bundling the Tauri app:
+You need Rust, Go, the [Tauri v2 prerequisites](https://tauri.app/start/prerequisites/) for your
+system (on Debian and Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
+libayatana-appindicator3-dev`), and `ffmpeg`/`ffprobe` to run it.
 
 ```bash
 cargo install tauri-cli --version '^2'      # once
 triple="$(rustc -vV | sed -n 's/^host: //p')"
-( cd core && go build -o "../gui/src-tauri/binaries/comma-sync-$triple" . )   # .exe on Windows
+( cd core && go build -o "../gui/src-tauri/binaries/comma-sync-$triple" . )   # add .exe on Windows
 cd gui/src-tauri
+cargo test
 cargo tauri dev          # run it
-cargo tauri build        # or produce installers (.deb/.AppImage, .msi, .dmg)
+cargo tauri build        # or make the installers
 ```
 
-## Status
-
-| Area | State |
-|------|-------|
-| Main window (folders, toggles, Sync/Stop/Index) | ✅ drafted |
-| Indexing Results sheet (list, select, Download All/Selected) | ✅ drafted |
-| Per-drive live progress from `--json` stream | ✅ drafted |
-| Core bundled as a Tauri **sidecar** | ✅ done |
-| CI builds Linux `.deb`/`.AppImage` + Windows `.msi` installers | ✅ done |
-| Real end-to-end test against a comma (Linux + Windows) | ⏳ in progress |
-
-## TODO before merge
-
-1. Install the CI artifacts on a real Linux + Windows machine and verify the UI
-   launches, finds the comma, indexes, and stitches end-to-end.
-2. Process-group kill on cancel (so a killed core also stops its `ffmpeg`).
-3. Generate the full icon set (`cargo tauri icon icon.png`) for nicer platform icons.
+`build-linux-deb.sh` builds the Linux `.deb` in a container instead. With `BETA=1` it is a
+separate "Comma Sync Beta" that keeps its own settings, next to the installed app.

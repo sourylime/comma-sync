@@ -34,14 +34,24 @@ func primaryCam() string   { return envOr("PRIMARY_CAM", "road") }
 func secondaryCam() string { return envOr("SECONDARY_CAM", "wide") }
 func tertiaryCam() string  { return envOr("TERTIARY_CAM", "driver") }
 
-// Combined 360° equirectangular video for VR headsets (needs all three cameras).
+// The 360/180 video for VR headsets. VR_VIEW chooses what is in it (vrViews): 360 (all three
+// cameras, the default), driver, wide or wide-road. VR_QUALITY chooses how good it is
+// (vrQualities): best (the default), high, standard or low.
 func with360() bool { return os.Getenv("WITH_360") == "1" }
+func vrChoice() (vrView, vrQuality) {
+	return vrViewFor(os.Getenv("VR_VIEW")), vrQualityFor(os.Getenv("VR_QUALITY"))
+}
 
 // Sync order: "all-first" (default) downloads every new drive before any stitching
 // starts — the transfer finishes as fast as possible while the comma is reachable,
 // then rendering happens afterwards. "per-drive" stitches each drive right after it
 // downloads (the old behavior).
 func syncAllFirst() bool { return envOr("SYNC_ORDER", "all-first") != "per-drive" }
+
+// extrasLast (default on; EXTRAS_LAST=0 turns it off) leaves the extra videos until every
+// drive's individual ones are done, so all of those can be watched sooner. Off, each drive's
+// extras are made right after its own videos.
+func extrasLast() bool { return os.Getenv("EXTRAS_LAST") != "0" }
 
 // Vertical phone-format video: wide + driver stacked portrait, road overlaid sharp on
 // the wide. VERTICAL_DRIVER_POS chooses which pane the driver cam takes (bottom|top).
@@ -75,6 +85,50 @@ func commaPort() int {
 		return n
 	}
 	return 22
+}
+
+// allCameras are the comma's camera files, in the order they are listed everywhere.
+var allCameras = []string{"fcamera.hevc", "ecamera.hevc", "dcamera.hevc"}
+
+// camFile maps a friendly label to its camera file ("" if unknown).
+func camFile(label string) string {
+	for _, c := range allCameras {
+		if labelFor(c) == label {
+			return c
+		}
+	}
+	return ""
+}
+
+// wantCameras is the set of camera files to download, from CAMERAS (labels, comma-
+// separated; default "road,wide,driver"). Fewer cameras is the one thing that makes a
+// transfer faster — the comma's radio is the limit — at the cost of those angles never
+// being saved. An unreadable or empty setting means all three, never none.
+func wantCameras() map[string]bool {
+	set := map[string]bool{}
+	for _, l := range strings.Split(envOr("CAMERAS", "road,wide,driver"), ",") {
+		if c := camFile(strings.TrimSpace(strings.ToLower(l))); c != "" {
+			set[c] = true
+		}
+	}
+	if len(set) == 0 {
+		for _, c := range allCameras {
+			set[c] = true
+		}
+	}
+	return set
+}
+
+// wantedLabels is wantCameras as sorted labels ("road,wide"), for the ledger and logs.
+func wantedLabels() []string {
+	w := wantCameras()
+	var out []string
+	for _, c := range allCameras {
+		if w[c] {
+			out = append(out, labelFor(c))
+		}
+	}
+	return out
 }
 
 // label maps a camera filename to a friendly name (mirrors comma-sync.sh).

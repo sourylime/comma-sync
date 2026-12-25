@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"sync"
 )
 
 // In a composite every angle must show the same instant. Chunk drops, short writes and
@@ -217,15 +218,34 @@ func measureWindow(widePath, camPath string, start, win float64) (float64, bool)
 
 // lagCache keeps one measurement per (wide, camera) pair so repeated renders and the
 // vertical/360 outputs share it.
-var lagCache = map[string]float64{}
+// The extras render concurrently, so each pair is measured ONCE: the first caller
+// measures, any other caller waits for that answer instead of measuring again.
+var (
+	lagCache   = map[string]*lagOnce{}
+	lagCacheMu sync.Mutex
+)
+
+type lagOnce struct {
+	once sync.Once
+	v    float64
+}
 
 // camLagSecs measures (once) how far a camera runs behind the wide and returns the shift
 // to apply. 0 means leave it alone.
 func camLagSecs(refPath, camPath, refLabel, label string) float64 {
 	key := refPath + "\x00" + camPath
-	if v, ok := lagCache[key]; ok {
-		return v
+	lagCacheMu.Lock()
+	e := lagCache[key]
+	if e == nil {
+		e = &lagOnce{}
+		lagCache[key] = e
 	}
+	lagCacheMu.Unlock()
+	e.once.Do(func() { e.v = measureLagOnce(refPath, camPath, refLabel, label) })
+	return e.v
+}
+
+func measureLagOnce(refPath, camPath, refLabel, label string) float64 {
 	// Cameras stitched in the same run are frame-locked by construction: every segment is
 	// padded to the same frame count for every angle (see planFills), so identical length
 	// means identical timing and there is nothing to correct. Checking that costs one
@@ -234,7 +254,6 @@ func camLagSecs(refPath, camPath, refLabel, label string) float64 {
 	// rebuilt separately — can actually be offset, and those still take the full path.
 	if a, b := mp4Duration(refPath), mp4Duration(camPath); a > 0 && b > 0 {
 		if d := a - b; d < 0.1 && d > -0.1 {
-			lagCache[key] = 0
 			return 0
 		}
 		logf("      %s and %s differ in length by %.2fs — checking their timing", refLabel, label, a-b)
@@ -248,6 +267,5 @@ func camLagSecs(refPath, camPath, refLabel, label string) float64 {
 	} else {
 		logf("      %s/%s timing: not enough distinct motion to measure — left as-is", label, refLabel)
 	}
-	lagCache[key] = v
 	return v
 }

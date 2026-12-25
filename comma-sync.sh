@@ -11,9 +11,9 @@
 #   3. Produces one playable .mp4 per camera per drive, named by recording start
 #      time (so they sort chronologically), each in its own folder. Microphone
 #      audio (stored in qcamera.ts) is muxed in when it was recorded:
-#         Comma Footage/2026-06-19_23-59-31/2026-06-19_23-59-31__road.mp4
-#         Comma Footage/2026-06-19_23-59-31/2026-06-19_23-59-31__wide.mp4
-#         Comma Footage/2026-06-19_23-59-31/2026-06-19_23-59-31__driver.mp4
+#         Comma Footage/2026-01-02_10-00-00/2026-01-02_10-00-00__road.mp4
+#         Comma Footage/2026-01-02_10-00-00/2026-01-02_10-00-00__wide.mp4
+#         Comma Footage/2026-01-02_10-00-00/2026-01-02_10-00-00__driver.mp4
 #   4. Records the drive as done. The raw chunks are KEPT in "Raw HEVC Chunks"
 #      so you can clean them up yourself whenever you like — deleting them will
 #      NOT cause a re-download (the ledger tracks what's processed).

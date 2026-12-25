@@ -2,65 +2,103 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"slices"
+	"sort"
 	"time"
 )
 
-// The drives this run will touch, and how far through them we are. Sync New is given no
-// list — the core discovers it — so unless the drives are counted before the work starts,
-// nothing can tell the user whether they're on the first of two or the third of nine.
-var (
-	planRoutes []string
-	planIdx    int
-)
-
-// beginPlan publishes the size of the run, before the first byte moves, so a UI can show
-// the total straight away instead of inferring it as drives trickle past.
-func beginPlan(routes []string) {
-	planRoutes, planIdx = routes, 0
-	emit(ProgressEvent{Type: "plan", Total: len(routes),
-		Message: fmt.Sprintf("==> %d drive(s) to process", len(routes))})
+// beginPlan publishes the size of the run before the first byte moves, so a UI can show the
+// total straight away instead of inferring it as drives trickle past: Sync New is given no
+// list, the core finds the drives. bytes is roughly how much it will download, if known.
+func beginPlan(drives int, bytes int64) {
+	emit(ProgressEvent{Type: "plan", Total: drives, TotalBytes: bytes,
+		Message: fmt.Sprintf("==> %d drive(s) to process", drives)})
 }
 
-// driveStep announces one drive's turn. The verb matters because with "download
-// everything first" each drive comes round twice — once to transfer, once to stitch —
-// and a bare "Drive 3 of 7" reappearing would look like the run had gone backwards.
-func driveStep(verb, route string) {
-	planIdx++
-	total := len(planRoutes)
-	if planIdx > total { // an unplanned drive turned up — never report x/y with x > y
-		total = planIdx
-	}
-	// Naming the phase lets a UI count the right thing. While everything is transferring,
-	// nothing is stitched yet, so a "done" tally sits at zero for the whole first pass and
-	// reads as stuck; what's actually progressing is the number transferred.
-	phase := ""
-	switch verb {
-	case "downloading":
-		phase = "download"
-	case "stitching":
-		phase = "stitch"
-	}
-	emit(ProgressEvent{Type: "drive", Route: route, Index: planIdx, Total: total, Phase: phase,
-		Message: fmt.Sprintf("Drive %d of %d — %s %s", planIdx, total, verb, route)})
+// driveStep announces one drive's turn. The phase matters because a drive can come round
+// more than once — to transfer, to stitch, to make its extra videos — and a bare "Drive 3 of
+// 7" reappearing would look like the run had gone backwards. It also lets a UI count the
+// right thing: while everything is transferring nothing is stitched yet, so a "done" tally
+// would sit at zero and read as stuck.
+func driveStep(phase, doing, route string, index, total int) {
+	emit(ProgressEvent{Type: "drive", Route: route, Index: index, Total: total, Phase: phase,
+		Message: fmt.Sprintf("Drive %d of %d — %s %s", index, total, doing, route)})
 }
 
-// restartPlan rewinds the counter for a second pass over the same drives.
-func restartPlan() { planIdx = 0 }
-
-// localPending lists drives already on this Mac that still need stitching, skipping any
-// already accounted for so a drive is never counted twice in one plan.
-func localPending(counted []string) []string {
-	seen := map[string]bool{}
-	for _, r := range counted {
-		seen[r] = true
+// transfersDone announces that the transfer part of the run is over — got of total drives
+// arrived — so the apps can say so (a notification) before the long render starts.
+func transfersDone(got, total int) {
+	if total == 0 {
+		return
 	}
+	msg := fmt.Sprintf("==> Transfers done: %d of %d drive(s) downloaded", got, total)
+	emit(ProgressEvent{Type: "phasedone", Phase: "download", Index: got, Total: total, Message: msg})
+}
+
+// syncNewestFirst: SYNC_ORDER_BY=newest makes Sync New take the most recent drive first
+// (to watch the latest drive soonest); the default is oldest first.
+func syncNewestFirst() bool { return os.Getenv("SYNC_ORDER_BY") == "newest" }
+
+// atRiskFirst (default on; AT_RISK_FIRST=0 turns it off) puts drives the comma is about
+// to delete ahead of everything else, whichever order was chosen.
+func atRiskFirst() bool { return os.Getenv("AT_RISK_FIRST") != "0" }
+
+// orderDrives sorts the drives Sync New will download: oldest or newest first, with the
+// drives the comma will soon delete ahead of the rest.
+func orderDrives(ds []Drive) {
+	newest := syncNewestFirst()
+	sort.SliceStable(ds, func(i, j int) bool {
+		if atRiskFirst() && ds[i].DeleteSoon != ds[j].DeleteSoon {
+			return ds[i].DeleteSoon
+		}
+		if newest {
+			return ds[i].Stamp > ds[j].Stamp
+		}
+		return ds[i].Stamp < ds[j].Stamp
+	})
+}
+
+// wantedKB is about how much of a drive a download of the chosen cameras (and the mic
+// track, with audio on) moves.
+func wantedKB(d Drive) int64 {
+	if d.CameraSizesKB == nil {
+		return d.SizeKB
+	}
+	var kb int64
+	for _, l := range wantedLabels() {
+		kb += d.CameraSizesKB[l]
+	}
+	if withAudio() {
+		kb += d.CameraSizesKB["audio"]
+	}
+	return kb
+}
+
+// localPending lists drives already here that still need stitching, in the chosen sync
+// order, skipping any already accounted for so a drive never comes round twice in one run.
+// Drives with only a part downloaded are left out, and named when say is set.
+func localPending(counted []string, say bool) []string {
 	var out []string
 	for _, r := range localRoutes() {
-		if seen[r] || ledgerHas(r) || !localRouteLooksComplete(r) {
+		if slices.Contains(counted, r) || ledgerHas(r) {
+			continue
+		}
+		if !localRouteLooksComplete(r) {
+			if say {
+				logf("==> Skipping %s: only partially downloaded — re-run with the comma connected to finish it.", r)
+			}
 			continue
 		}
 		out = append(out, r)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := routeStamp(out[i], localSegs(out[i])), routeStamp(out[j], localSegs(out[j]))
+		if syncNewestFirst() {
+			return a > b
+		}
+		return a < b
+	})
 	return out
 }
 
@@ -71,7 +109,8 @@ func cmdSync() error {
 	defer keepAwake()()
 	sweepStaleTemps()
 
-	planned := false
+	w := &syncRun{keep: true}
+	var sizes int64
 	host, port, cleanup, err := target()
 	if err != nil {
 		logf("Could not reach the comma (%v) — stitching complete local drives only.", err)
@@ -83,66 +122,65 @@ func cmdSync() error {
 		} else {
 			defer c.Close()
 			logf("==> Comma found at %s", host)
-			allFirst := syncAllFirst()
 
 			// Settle the whole job before starting it. Drives that get skipped (already
 			// synced, or still recording) are filtered out here, so the total is the number
 			// actually being worked on rather than everything on the comma.
-			var todo []string
+			reportLink(c)
+			var pick []Drive
 			for _, d := range listDeviceWith(c) {
 				if ledgerHas(d.Route) {
 					continue
 				}
 				if skipLatest() && minAgeSecs() > 0 {
-					if newest := remoteNewestMtime(c, d.Route); newest > 0 && time.Now().Unix()-newest < minAgeSecs() {
+					newest := d.newest // from the listing; asked separately only if it lacked it
+					if newest == 0 {
+						newest = remoteNewestMtime(c, d.Route)
+					}
+					if newest > 0 && time.Now().Unix()-newest < minAgeSecs() {
 						logf("==> Skipping %s: still recording (re-run later).", d.Route)
 						continue
 					}
 				}
-				todo = append(todo, d.Route)
+				pick = append(pick, d)
 			}
-			// Anything already sitting here unprocessed is part of the same run, so it counts.
-			beginPlan(append(append([]string{}, todo...), localPending(todo)...))
-			planned = true
-			if allFirst && len(todo) > 0 {
-				logf("==> Downloading every new drive first; stitching starts after the transfers.")
+			orderDrives(pick)
+			for _, d := range pick {
+				w.toDownload = append(w.toDownload, d.Route)
+				sizes += wantedKB(d) * 1024
 			}
-
-			for _, r := range todo {
-				driveStep("downloading", r)
-				if e := pullRouteResilient(r, host, port); e != nil {
-					emit(ProgressEvent{Type: "error", Route: r,
-						Message: "download didn't finish — left for the next run: " + e.Error()})
-					continue // never stitch a partial drive
-				}
-				emit(ProgressEvent{Type: "routedone", Route: r, Phase: "download"})
-				if allFirst {
-					continue // stitch later, once every transfer is done
-				}
-				if e := stitchRoute(r, false); e != nil {
-					emit(ProgressEvent{Type: "error", Route: r, Message: e.Error()})
-					continue
-				}
-				ledgerAdd(r)
-				maybeCleanChunks(r)
-				emit(ProgressEvent{Type: "routedone", Route: r})
+			if len(pick) > 0 && pick[0].DeleteSoon && atRiskFirst() {
+				logf("==> The comma is nearly full and will delete its oldest drives soon — downloading those first.")
 			}
-			if allFirst {
-				// Same drives, second pass — count from one again so stitching reads as its
-				// own progression instead of running off the end of the total.
-				restartPlan()
+			w.download = func(r string) (bool, error) {
+				if commaGone.Load() {
+					// Unplugged mid-run: the rest can't download now. They stay unsynced, so
+					// the next Sync New picks them up; what did arrive is still rendered.
+					logf("==> Skipping %s for now — the comma is disconnected.", r)
+					return false, errSkipped
+				}
+				// The listing connection is reused for the transfer while it stays healthy.
+				if e := pullRouteResilient(r, host, port, c, nil); e != nil {
+					return false, fmt.Errorf("download didn't finish — left for the next run: %w", e)
+				}
+				return true, nil
 			}
 		}
 	}
-	if !planned {
-		beginPlan(localPending(nil)) // comma unreachable: the local leftovers are the whole job
-	}
 
-	// Stitch every complete, unprocessed local drive. In all-first mode this is where
-	// ALL the stitching happens (after the transfers); in per-drive mode it just picks
-	// up leftovers (e.g. drives no longer on the comma). Partially downloaded drives
-	// are skipped — never stitched half-finished.
-	stitchCompleteLocalUnprocessed()
+	// Complete, unprocessed drives already here are part of the same run, so they count.
+	// They are stitched after the ones that are downloading; so is whatever else has become
+	// complete by then. Partially downloaded drives are never stitched half-finished.
+	fromComma := slices.Clone(w.toDownload)
+	w.expected = len(localPending(fromComma, false))
+	beginPlan(len(fromComma)+w.expected, sizes)
+	if syncAllFirst() && len(fromComma) > 0 {
+		logf("==> Downloading every new drive first; stitching starts after the transfers.")
+	}
+	w.leftovers = func() []string {
+		return localPending(slices.Concat(w.toStitch, w.stitching), true)
+	}
+	w.do()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
 }
@@ -151,7 +189,7 @@ func cmdSync() error {
 // stitched outputs are verified present/playable/complete — so the originals are never
 // thrown away before the videos that replace them are confirmed to exist.
 func maybeCleanChunks(route string) {
-	if !cleanRaw() {
+	if !cleanRaw() || len(localSegs(route)) == 0 {
 		return
 	}
 	if ok, missing := stitchedOutputsStatus(route); !ok {
@@ -162,31 +200,12 @@ func maybeCleanChunks(route string) {
 	logf("      raw chunks deleted for %s (every requested output verified)", route)
 }
 
-func stitchCompleteLocalUnprocessed() {
-	for _, route := range localRoutes() {
-		if ledgerHas(route) {
-			continue
-		}
-		if !localRouteLooksComplete(route) {
-			logf("==> Skipping %s: only partially downloaded — re-run with the comma connected to finish it.", route)
-			continue
-		}
-		driveStep("stitching", route)
-		if err := stitchRoute(route, false); err != nil {
-			emit(ProgressEvent{Type: "error", Route: route, Message: err.Error()})
-			continue
-		}
-		ledgerAdd(route)
-		maybeCleanChunks(route)
-		emit(ProgressEvent{Type: "routedone", Route: route})
-	}
-}
-
 // cmdBatch processes several drives in ONE run so the core controls the ordering.
 // With "download all first" (the default) it does every transfer before any stitching
 // — the point being to finish pulling off the comma while it's reachable. Otherwise it
-// downloads and stitches each drive in turn. Emits a "routedone" event per finished
-// drive so the UIs can mark rows without needing one process per drive.
+// downloads and stitches each drive in turn. Either can be switched mid-run (run.go).
+// Emits a "routedone" event per finished drive so the UIs can mark rows without needing one
+// process per drive.
 func cmdBatch(routes []string) error {
 	defer keepAwake()()
 	sweepStaleTemps()
@@ -195,73 +214,67 @@ func cmdBatch(routes []string) error {
 	}
 
 	host, port := "", 0
+	var reachErr error
 	if h, p, cl, err := target(); err == nil {
 		host, port = h, p
 		defer cl()
+	} else {
+		reachErr = err
+	}
+	// With --skip-synced (Download All), drives already synced with the cameras chosen
+	// now are passed over instead of being re-rendered.
+	if skipSynced {
+		var todo []string
+		for _, r := range routes {
+			if ledgerHas(r) {
+				logf("==> %s is already synced — skipping it (use Re-stitch to render it again)", r)
+				emit(ProgressEvent{Type: "routedone", Route: r})
+				continue
+			}
+			todo = append(todo, r)
+		}
+		routes = todo
+		if len(routes) == 0 {
+			emit(ProgressEvent{Type: "done", Message: "Nothing to do — every drive given is already synced."})
+			return nil
+		}
 	}
 
-	download := func(r string) error {
+	w := &syncRun{toDownload: routes}
+	w.download = func(r string) (bool, error) {
+		here := localRouteLooksComplete(r)
+		var checkErr error
 		if host != "" {
-			onDev := false
-			if c, derr := dial(host, port, 12*time.Second); derr == nil {
-				onDev = routeOnDevice(c, r)
-				c.Close()
-			}
+			onDev, e := fetchFromComma(r, host, port)
 			if onDev {
-				if e := pullRouteResilient(r, host, port); e != nil && !localRouteLooksComplete(r) {
-					return e
+				if e != nil && !localRouteLooksComplete(r) {
+					return false, fmt.Errorf("download didn't finish: %w", e)
 				}
-				return nil
+				return !here, nil
 			}
+			checkErr = e
+		} else {
+			checkErr = reachErr
 		}
 		if localRouteLooksComplete(r) {
-			return nil // already fully downloaded
+			return false, nil // already fully downloaded
 		}
 		if len(stitchedCameras(r)) > 0 {
-			return nil // only the stitched videos remain — nothing to fetch; rebuild uses them
+			return false, nil // only the stitched videos remain — nothing to fetch; rebuild uses them
 		}
-		return fmt.Errorf("not on the comma and not fully downloaded here")
-	}
-	stitch := func(r string) {
-		if e := stitchRoute(r, false); e != nil {
-			emit(ProgressEvent{Type: "error", Route: r, Message: e.Error()})
-			return
+		if commaGone.Load() {
+			return false, fmt.Errorf("download didn't finish: the comma disconnected before this drive finished — left for the next sync")
 		}
-		ledgerAdd(r)
-		maybeCleanChunks(r)
-		emit(ProgressEvent{Type: "routedone", Route: r})
+		if checkErr != nil {
+			return false, fmt.Errorf("download didn't finish: couldn't check the comma (%v), and it isn't fully downloaded here", checkErr)
+		}
+		return false, fmt.Errorf("download didn't finish: not on the comma and not fully downloaded here")
 	}
-
-	beginPlan(routes)
+	beginPlan(len(routes), 0)
 	if syncAllFirst() && len(routes) > 1 {
-		logf("==> Phase 1 of 2 — downloading %d drives (no stitching until every transfer is done)", len(routes))
-		var ready []string
-		for _, r := range routes {
-			driveStep("downloading", r)
-			if e := download(r); e != nil {
-				emit(ProgressEvent{Type: "error", Route: r, Message: "download didn't finish: " + e.Error()})
-				continue
-			}
-			emit(ProgressEvent{Type: "routedone", Route: r, Phase: "download"})
-			ready = append(ready, r)
-		}
-		logf("==> Phase 2 of 2 — all transfers done; stitching %d drives", len(ready))
-		planRoutes = ready // drives that failed to transfer aren't stitched, so don't count them
-		restartPlan()
-		for _, r := range ready {
-			driveStep("stitching", r)
-			stitch(r)
-		}
-	} else {
-		for _, r := range routes {
-			driveStep("processing", r)
-			if e := download(r); e != nil {
-				emit(ProgressEvent{Type: "error", Route: r, Message: "download didn't finish: " + e.Error()})
-				continue
-			}
-			stitch(r)
-		}
+		logf("==> Downloading all %d drives first; stitching starts after the transfers.", len(routes))
 	}
+	w.do()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
 }
@@ -275,16 +288,9 @@ func cmdDownload(route string) error {
 
 	if host, port, cleanup, err := target(); err == nil {
 		defer cleanup()
-		onDev := false
-		if c, derr := dial(host, port, 12*time.Second); derr == nil {
-			onDev = routeOnDevice(c, route)
-			c.Close()
-		}
-		if onDev {
-			logf("==> Downloading %s", route)
-			if e := pullRouteResilient(route, host, port); e != nil && !localRouteLooksComplete(route) {
-				return fmt.Errorf("couldn't finish downloading %s: %w", route, e)
-			}
+		logf("==> Downloading %s", route)
+		if onDev, e := fetchFromComma(route, host, port); onDev && e != nil && !localRouteLooksComplete(route) {
+			return fmt.Errorf("couldn't finish downloading %s: %w", route, e)
 		}
 	}
 	if len(localSegs(route)) == 0 {
@@ -311,23 +317,19 @@ func cmdRestitch(route string) error {
 
 	if host, port, cleanup, err := target(); err == nil {
 		defer cleanup()
-		onDev := false
-		if c, derr := dial(host, port, 12*time.Second); derr == nil {
-			onDev = routeOnDevice(c, route)
-			c.Close()
-		}
-		if onDev {
-			logf("==> Fetching any missing chunks for %s from the comma…", route)
-			if e := pullRouteResilient(route, host, port); e != nil && !localRouteLooksComplete(route) {
-				return fmt.Errorf("couldn't finish downloading %s from the comma: %w", route, e)
-			}
+		logf("==> Checking %s against the comma…", route)
+		if onDev, e := fetchFromComma(route, host, port); onDev && e != nil && !localRouteLooksComplete(route) {
+			return fmt.Errorf("couldn't finish downloading %s from the comma: %w", route, e)
 		}
 	}
 
 	if len(localSegs(route)) == 0 {
 		// No chunks and not on the comma — but if the stitched per-camera videos survive
 		// in the output folder, rebuild the derived outputs from them.
-		if rebuildExtrasFromStitched(route) {
+		if len(stitchedCameras(route)) > 0 {
+			if err := stitchRoute(route); err != nil {
+				return err
+			}
 			emit(ProgressEvent{Type: "done", Message: "Rebuilt from stitched videos. Output in: " + rootDir()})
 			return nil
 		}
@@ -336,7 +338,7 @@ func cmdRestitch(route string) error {
 	if !localRouteLooksComplete(route) {
 		return fmt.Errorf("%s is only partially downloaded and the comma isn't reachable to finish it — connect and try again", route)
 	}
-	if err := stitchRoute(route, false); err != nil {
+	if err := stitchRoute(route); err != nil {
 		return err
 	}
 	ledgerAdd(route)

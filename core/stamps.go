@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,7 +44,18 @@ func earliestSaneMtime(mts []int64) int64 {
 
 func stampsPath() string { return filepath.Join(rootDir(), ".route_stamps") }
 
+// stampsMu serialises access to the registry within one process. Indexing now reads it
+// from the disk scan while the comma scan may be appending to it, and reading a line
+// half-written would mis-date a drive.
+var stampsMu sync.Mutex
+
 func loadStamps() map[string]string {
+	stampsMu.Lock()
+	defer stampsMu.Unlock()
+	return loadStampsLocked()
+}
+
+func loadStampsLocked() map[string]string {
 	m := map[string]string{}
 	f, err := os.Open(stampsPath())
 	if err != nil {
@@ -66,7 +78,9 @@ func recordStamp(route, stamp string) {
 	if route == "" || stamp == "" || stamp == route {
 		return
 	}
-	if _, exists := loadStamps()[route]; exists {
+	stampsMu.Lock()
+	defer stampsMu.Unlock()
+	if _, exists := loadStampsLocked()[route]; exists {
 		return
 	}
 	_ = os.MkdirAll(rootDir(), 0o755)
@@ -114,7 +128,9 @@ func pinDeviceStamp(route, stamp string) {
 
 // rewriteStamp replaces one route's pin, rewriting the registry atomically.
 func rewriteStamp(route, stamp string) {
-	m := loadStamps()
+	stampsMu.Lock()
+	defer stampsMu.Unlock()
+	m := loadStampsLocked()
 	m[route] = stamp
 	keys := make([]string, 0, len(m))
 	for k := range m {

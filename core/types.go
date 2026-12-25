@@ -14,12 +14,34 @@ type Drive struct {
 	// AND already be stitched here, and showing only "on comma" made finished work look
 	// like work still to do.
 	Synced bool `json:"synced"`
+	// CameraSizesKB is how much of SizeKB each camera ("road", "wide", "driver") and the
+	// microphone track ("audio") take, for drives still on the comma — so the apps can
+	// say how much a download of only the chosen cameras will be. Absent when unknown.
+	CameraSizesKB map[string]int64 `json:"cameraSizesKB,omitempty"`
+	// DeleteSoon marks a drive on the comma that the comma will delete to make room
+	// within about an hour of driving: it is nearly full, and it deletes oldest first.
+	// An unsynced drive marked so is at risk of never being saved.
+	DeleteSoon bool `json:"deleteSoon,omitempty"`
+	// Trip is the GPS summary of a synced drive, when a track was made for it.
+	Trip *tripSummary `json:"trip,omitempty"`
+	// newest is the newest camera file's time on the comma (unix seconds), for the
+	// "still recording?" check. Not part of the JSON.
+	newest int64
+}
+
+// commaStorage is how full the comma's footage storage is, and how much of it the comma
+// keeps free by deleting its oldest drives.
+type commaStorage struct {
+	FreeKB    int64 `json:"freeKB"`
+	TotalKB   int64 `json:"totalKB"`
+	ReserveKB int64 `json:"reserveKB"` // it deletes oldest drives to keep at least this free
+	HourKB    int64 `json:"hourKB"`    // roughly what an hour of driving records
 }
 
 // ProgressEvent is the structured stream `sync` will emit (one JSON object per line)
 // so GUIs never have to parse human text. Used once sync/restitch are implemented.
 type ProgressEvent struct {
-	Type     string  `json:"type"` // progress | log | plan | drive | routedone | done | error
+	Type     string  `json:"type"` // progress | log | plan | drive | routedone | phasedone | done | error
 	Route    string  `json:"route,omitempty"`
 	Phase    string  `json:"phase,omitempty"` // download | stitch
 	Percent  float64 `json:"percent,omitempty"`
@@ -31,4 +53,9 @@ type ProgressEvent struct {
 	// a "plan" event, before any work starts, so the count is known from the first second.
 	Index int `json:"index,omitempty"`
 	Total int `json:"total,omitempty"`
+	// DoneBytes/TotalBytes: how far through this drive's download (progress events), or
+	// how much the whole run will download (plan events, when the core can tell) — so the
+	// apps can show "4.2 of 9.8 GB · about 6 min left".
+	DoneBytes  int64 `json:"doneBytes,omitempty"`
+	TotalBytes int64 `json:"totalBytes,omitempty"`
 }

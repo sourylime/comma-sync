@@ -54,7 +54,7 @@ func fitPCM(path string, want int64) (string, func()) {
 	if err != nil || want <= 0 || fi.Size() == want {
 		return path, nil
 	}
-	f, err := os.CreateTemp("", "comma_fit_*.pcm")
+	f, err := os.CreateTemp(tempDir(), "comma_fit_*.pcm")
 	if err != nil {
 		return path, nil
 	}
@@ -117,6 +117,11 @@ func planFills(segs, cams []string) (ref map[string]int, have map[string]map[str
 		}
 	}
 	counts := make([]int, len(jobs))
+	// Where the download already counted a chunk's pictures (its sidecar still matches
+	// the file), use that instead of reading it again. Either way the result is the same
+	// number ffprobe gives; spotCheckCounts below makes sure of it.
+	trusted := make([]bool, len(jobs))
+	trust := countTrust()
 	workers := runtime.NumCPU()
 	if workers > 8 {
 		workers = 8
@@ -140,7 +145,12 @@ func planFills(segs, cams []string) (ref map[string]int, have map[string]map[str
 			for i := range next {
 				p := filepath.Join(chunksDir(), jobs[i].seg, jobs[i].cam)
 				if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
-					counts[i] = countPackets(p)
+					if n, ok := sidecarPics(p); trust && ok {
+						counts[i], trusted[i] = n, true
+					} else {
+						counts[i] = countPackets(p)
+						recordPics(p, counts[i])
+					}
 				}
 				n := atomic.AddInt64(&done, 1)
 				emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "analyze",
@@ -149,6 +159,18 @@ func planFills(segs, cams []string) (ref map[string]int, have map[string]map[str
 		}()
 	}
 	wg.Wait()
+
+	if !spotCheckCounts(func(i int) string { return filepath.Join(chunksDir(), jobs[i].seg, jobs[i].cam) },
+		func(i int) string { return jobs[i].cam }, counts, trusted) {
+		// A recorded count was wrong: count this whole drive with ffprobe instead.
+		for i := range jobs {
+			if trusted[i] {
+				p := filepath.Join(chunksDir(), jobs[i].seg, jobs[i].cam)
+				counts[i] = countPackets(p)
+				recordPics(p, counts[i])
+			}
+		}
+	}
 
 	// Assemble in segment order so the result (and any warning) is deterministic.
 	idx := map[job]int{}
@@ -215,7 +237,7 @@ func lastFrameStill(path string, frames int) string {
 			return ""
 		}
 	}
-	f, err := os.CreateTemp("", "csync_still_*.png")
+	f, err := os.CreateTemp(tempDir(), "csync_still_*.png")
 	if err != nil {
 		return ""
 	}
@@ -236,13 +258,15 @@ func lastFrameStill(path string, frames int) string {
 }
 
 // freezeChunk encodes `frames` copies of a still as a raw HEVC stream that concatenates
-// cleanly with the comma's own chunks. With no still (a gap right at the start of a
+// cleanly with the comma's own chunks — which means no B-frames, like the comma's
+// encoder: a reordered stretch spliced into the middle of a stream that has none confuses
+// the timestamps of a raw-HEVC mux. With no still (a gap right at the start of a
 // drive) it emits black so the timeline still lines up.
 func freezeChunk(still string, w, h, frames int) (string, error) {
 	if frames <= 0 || w <= 0 || h <= 0 {
 		return "", fmt.Errorf("bad freeze request")
 	}
-	f, err := os.CreateTemp("", "csync_freeze_*.hevc")
+	f, err := os.CreateTemp(tempDir(), "csync_freeze_*.hevc")
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +282,7 @@ func freezeChunk(still string, w, h, frames int) (string, error) {
 	args = append(args,
 		"-frames:v", strconv.Itoa(frames), "-r", fps(),
 		"-vf", fmt.Sprintf("scale=%d:%d,format=yuv420p", w, h),
-		"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none",
+		"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "bframes=0:log-level=none",
 		"-f", "hevc", name)
 	if err := exec.Command("ffmpeg", args...).Run(); err != nil {
 		os.Remove(name)
@@ -269,19 +293,68 @@ func freezeChunk(still string, w, h, frames int) (string, error) {
 
 // concatCameraFilled builds one camera's full stream, splicing in frozen frames wherever
 // that camera's footage is missing or short, so it ends up exactly as long as the other
-// angles. Missing chunks are never silently skipped.
+// angles. Missing chunks are never silently skipped. It returns the number of frames it
+// wrote, so the mux does not have to read the whole stream again to count them (the
+// finished video is checked against that number — see verifyVideoOutput), or -1 when a
+// chunk in it could not be counted.
 func concatCameraFilled(dir string, segs []string, cam string,
-	ref map[string]int, have map[string]map[string]int) (string, error) {
+	ref map[string]int, have map[string]map[string]int) (string, int, error) {
 
-	tmp, err := os.CreateTemp("", "comma_*.hevc")
+	tmp, err := os.CreateTemp(tempDir(), "comma_*.hevc")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	fail := func(e error) (string, error) {
-		tmp.Close()
+	frames, err := writeCameraFilled(tmp, dir, segs, cam, ref, have)
+	tmp.Close()
+	if err != nil {
 		os.Remove(tmp.Name())
-		return "", e
+		return "", 0, err
 	}
+	return tmp.Name(), frames, nil
+}
+
+// cameraFrames is how many frames writeCameraFilled will produce for this camera,
+// worked out from the frame counts alone (no reading), or -1 when a chunk in it was
+// never counted — then the stream has to be written to a file and counted.
+func cameraFrames(dir string, segs []string, cam string, ref map[string]int, have map[string]map[string]int) int {
+	frames := 0
+	w := 0 // the same geometry test writeCameraFilled makes before it can freeze-fill
+	for _, s := range segs {
+		p := filepath.Join(dir, s, cam)
+		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
+			if w, _ = hevcGeom(p); w > 0 {
+				break
+			}
+		}
+	}
+	for _, s := range segs {
+		real := false
+		if fi, err := os.Stat(filepath.Join(dir, s, cam)); err == nil && fi.Size() > 0 {
+			real = true
+			n, ok := have[s][cam]
+			if !ok || n <= 0 {
+				return -1
+			}
+			frames += n
+		}
+		if r, ok := ref[s]; ok {
+			if need := r - have[s][cam]; need > 0 && w > 0 {
+				frames += need
+			}
+		} else if !real {
+			return -1 // writeCameraFilled refuses this drive; let it say why
+		}
+	}
+	return frames
+}
+
+// writeCameraFilled writes one camera's full stream to w (see concatCameraFilled) and
+// returns how many frames it wrote, or -1 when a chunk in it could not be counted.
+func writeCameraFilled(tmp io.Writer, dir string, segs []string, cam string,
+	ref map[string]int, have map[string]map[string]int) (int, error) {
+
+	fail := func(e error) (int, error) { return 0, e }
+	frames := 0
 
 	// Geometry for any filler: take it from the first segment where this camera exists.
 	w, h := 0, 0
@@ -316,6 +389,11 @@ func concatCameraFilled(dir string, segs []string, cam string,
 				return fail(fmt.Errorf("reading %s from segment %s: %w", cam, s, cerr))
 			}
 			real = true
+			if n, ok := have[s][cam]; ok && n > 0 && frames >= 0 {
+				frames += n
+			} else {
+				frames = -1 // a chunk nobody could count: the caller counts the result instead
+			}
 		}
 
 		need := 0
@@ -353,6 +431,9 @@ func concatCameraFilled(dir string, segs []string, cam string,
 			if cerr != nil {
 				return fail(cerr)
 			}
+			if frames >= 0 {
+				frames += need
+			}
 		}
 
 		if real {
@@ -363,6 +444,5 @@ func concatCameraFilled(dir string, segs []string, cam string,
 			}
 		}
 	}
-	tmp.Close()
-	return tmp.Name(), nil
+	return frames, nil
 }

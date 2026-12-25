@@ -1,5 +1,6 @@
 // update.go — "is there a newer release?" check, shared by every front-end.
-// Reads GitHub's public releases list only; sends nothing about the user.
+// Reads GitHub's public releases list only; sends nothing about the user. Installing one is
+// updateinstall.go.
 package main
 
 import (
@@ -11,16 +12,24 @@ import (
 	"time"
 )
 
-const coreVersion = "1.3.0"
+const coreVersion = "2.0"
 
 // Default repo to check. Forks can override with --repo owner/name.
 const defaultRepo = "sourylime/comma-sync"
 
 type ghRelease struct {
-	TagName    string `json:"tag_name"`
-	HTMLURL    string `json:"html_url"`
-	Prerelease bool   `json:"prerelease"`
-	Draft      bool   `json:"draft"`
+	TagName    string    `json:"tag_name"`
+	HTMLURL    string    `json:"html_url"`
+	Prerelease bool      `json:"prerelease"`
+	Draft      bool      `json:"draft"`
+	Assets     []ghAsset `json:"assets"`
+}
+
+type ghAsset struct {
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"` // "sha256:…", from GitHub itself
 }
 
 type updateResult struct {
@@ -29,6 +38,7 @@ type updateResult struct {
 	Latest          string `json:"latest,omitempty"`
 	Tag             string `json:"tag,omitempty"`
 	URL             string `json:"url,omitempty"`
+	Error           string `json:"error,omitempty"` // GitHub couldn't be asked
 }
 
 // cmdUpdateCheck parses its own flags from the raw arg list:
@@ -64,6 +74,7 @@ func cmdUpdateCheck(args []string) {
 		}
 	}
 
+	sweepUpdate()
 	res := updateResult{Current: current}
 	rels, err := fetchReleases(repo)
 	if err != nil {
@@ -72,28 +83,18 @@ func cmdUpdateCheck(args []string) {
 		return
 	}
 
-	var bestVer, bestTag, bestURL string
-	for _, r := range rels {
-		if r.Draft || (r.Prerelease && !includePre) {
-			continue
-		}
-		if prefix != "" && !strings.HasPrefix(r.TagName, prefix) {
-			continue
-		}
-		ver := cleanVersion(strings.TrimPrefix(r.TagName, prefix))
-		if bestVer == "" || versionGreater(ver, bestVer) {
-			bestVer, bestTag, bestURL = ver, r.TagName, r.HTMLURL
-		}
-	}
-	if bestVer != "" && versionGreater(bestVer, cleanVersion(current)) {
+	if best, ver := newestRelease(rels, prefix, includePre); best != nil && versionGreater(ver, cleanVersion(current)) {
 		res.UpdateAvailable = true
-		res.Latest, res.Tag, res.URL = bestVer, bestTag, bestURL
+		res.Latest, res.Tag, res.URL = ver, best.TagName, best.HTMLURL
 	}
 	emitUpdate(res, nil)
 }
 
 func emitUpdate(res updateResult, err error) {
 	if jsonProgress {
+		if err != nil {
+			res.Error = err.Error()
+		}
 		out, _ := json.Marshal(res)
 		fmt.Println(string(out))
 		return
@@ -109,7 +110,7 @@ func emitUpdate(res updateResult, err error) {
 
 func fetchReleases(repo string) ([]ghRelease, error) {
 	req, _ := http.NewRequest("GET",
-		"https://api.github.com/repos/"+repo+"/releases?per_page=50", nil)
+		releaseAPI+"/repos/"+repo+"/releases?per_page=50", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "comma-sync")
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)

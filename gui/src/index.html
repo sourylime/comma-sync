@@ -5,184 +5,136 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Comma Sync</title>
   <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
 </head>
-<body>
-  <main class="app">
-    <div id="updateBanner" class="banner hidden">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11M7 10l5 5 5-5M5 20.5h14" /></svg>
-      <div class="bmeta">
-        <b id="updateTitle">Update available</b>
-        <small id="updateSub">A newer version is available.</small>
-      </div>
-      <button class="btn primary" id="updateGet">Download</button>
-      <button class="btn icon" id="updateClose" aria-label="Dismiss">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-      </button>
+<body class="main">
+  <header class="top">
+    <b>Comma Sync</b>
+    <span class="beta hidden" id="beta" title="This is the beta build: new features to try before they reach the main app.">BETA</span>
+    <span class="gap"></span>
+    <button class="btn" id="settingsBtn" data-icon="gear" title="Sync order, automatic sync, speed limit, notifications, updates…">Settings…</button>
+  </header>
+
+  <div class="banner bad hidden" id="ffmpegBanner" data-icon="warn">
+    <div class="meta">
+      <b>ffmpeg isn't installed</b>
+      <small>Comma Sync needs it to make the videos. In a terminal, run: <code class="selectable" id="ffmpegCmd"></code><span id="ffmpegThen"></span></small>
     </div>
-    <header class="hdr">
-      <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 13.5l1.8-5A2.4 2.4 0 0 1 7.1 7h9.8a2.4 2.4 0 0 1 2.3 1.5l1.8 5" />
-          <path d="M2.5 13.5h19V18a1 1 0 0 1-1 1h-1.6a1 1 0 0 1-1-1v-1H7.1v1a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1z" />
-          <path d="M6.8 16h.01M17.2 16h.01" />
-        </svg>
-      </span>
-      <div class="htext">
-        <h1>Comma Sync</h1>
-        <p class="sub">Pull new drives off your comma and stitch them into videos</p>
-      </div>
-    </header>
-
-    <section class="card">
-      <div class="frow">
-        <span class="ficon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="5" width="18" height="14" rx="2.4" />
-            <path d="M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21" />
-          </svg>
-        </span>
-        <div class="fmeta">
-          <div class="ftitle">Stitched videos</div>
-          <div class="fpath" id="outPath">Not set</div>
-        </div>
-        <button class="btn" data-pick="out">Choose…</button>
-      </div>
-      <div class="divider"></div>
-      <div class="frow">
-        <span class="ficon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 8.2l-9-4.9-9 4.9 9 4.9 9-4.9z" />
-            <path d="M3 8.2V16l9 4.9 9-4.9V8.2" />
-            <path d="M12 13.1v7.8" />
-          </svg>
-        </span>
-        <div class="fmeta">
-          <div class="ftitle">Raw HEVC chunks</div>
-          <div class="fpath" id="chunkPath">Not set</div>
-        </div>
-        <button class="btn" data-pick="chunks">Choose…</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Include microphone audio</b>
-          <small>Adds the recorded audio to the video when it's available</small>
-        </span>
-        <input type="checkbox" id="audio" checked />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Delete raw chunks after stitching</b>
-          <small>Reclaims space automatically once a drive is rendered</small>
-        </span>
-        <input type="checkbox" id="clean" />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Download all drives first, then stitch</b>
-          <small>Finishes every transfer while the comma is reachable, then renders afterwards. Off = stitch each drive right after it downloads.</small>
-        </span>
-        <input type="checkbox" id="allFirst" checked />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Automatically check for updates</b>
-          <small>Tells you when a newer version is on GitHub — only reads the public releases list, sends no data</small>
-        </span>
-        <input type="checkbox" id="autoUpdate" checked />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Make a combined multi-angle video</b>
-          <small>One extra file — 2 angles side by side, or 3 with the primary on top and the other two below. Set Tertiary to None to combine just two even when a third camera exists.</small>
-        </span>
-        <input type="checkbox" id="combined" />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div id="combinedRoles" class="roles hidden">
-        <label class="role">Primary<select id="primaryCam"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option></select></label>
-        <label class="role">Secondary<select id="secondaryCam"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option></select></label>
-        <label class="role">Tertiary<select id="tertiaryCam"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option><option value="none">None</option></select></label>
-      </div>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Make a 360° VR video</b>
-          <small>An equirectangular file for a VR headset — wide cam in front, driver cam behind, road cam sharpened in the center. Needs all three cameras.</small>
-        </span>
-        <input type="checkbox" id="with360" />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div class="divider"></div>
-      <label class="toggle">
-        <span class="tmeta">
-          <b>Make a vertical video</b>
-          <small>A portrait file made for phone screens — the wide cam (with the road cam sharpened over its center) stacked with the driver cam.</small>
-        </span>
-        <input type="checkbox" id="withVertical" />
-        <span class="switch" aria-hidden="true"></span>
-      </label>
-      <div id="verticalRoles" class="roles hidden">
-        <label class="role">Driver cam<select id="verticalPos"><option value="bottom">Bottom</option><option value="top">Top</option></select></label>
-      </div>
-    </section>
-
-    <div class="actions">
-      <button class="btn danger hidden" id="stopBtn">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4" /></svg>
-        Stop
-      </button>
-      <button class="btn primary" id="indexBtn">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12" /><path d="M4 6h.01M4 12h.01M4 18h.01" /></svg>
-        Index Drives
-      </button>
+    <button class="btn" id="ffmpegCopy">Copy Command</button>
+    <button class="btn" id="ffmpegCheck">Check Again</button>
+  </div>
+  <div class="banner hidden" id="updateBanner" data-icon="update">
+    <div class="meta">
+      <b id="updateTitle"></b>
+      <small id="updateSub"></small>
     </div>
-
-    <div id="progress" class="progress hidden">
-      <!-- Which drive of how many, and what's completing right now. Without this a
-           multi-drive run gives no sense of how much is left. -->
-      <div id="batchLine" class="batchline"></div>
-      <div class="bar"><div class="fill" id="progFill"></div></div>
-      <div class="prow"><span id="progPct">0%</span><span id="progStatus"></span></div>
-    </div>
-
-    <pre id="log" class="log">Output will appear here…</pre>
-  </main>
-
-  <!-- Indexing Results sheet -->
-  <div id="sheet" class="sheet hidden">
-    <div class="sheetBox">
-      <div class="sheetHead">
-        <div>
-          <h2>Indexing Results</h2>
-          <p class="sub" id="sheetSub">Scanning this computer and your comma…</p>
-        </div>
-        <button class="btn" id="closeSheet">Done</button>
-      </div>
-      <div class="selrow" id="selRow">
-        <label class="check"><input type="checkbox" id="selAll" /> Select all</label>
-        <span id="selCount" class="sub"></span>
-      </div>
-      <div id="driveList" class="drivelist"></div>
-      <div class="sheetFoot" id="sheetFoot">
-        <button class="btn" id="syncBtn" title="Download and stitch every new drive on the comma that isn't synced yet">Sync New</button>
-        <button class="btn" id="restitchSelected" title="Re-render the selected drives from footage already downloaded — e.g. to apply a new multi-angle layout. Already-rendered layouts are skipped.">Restitch Selected</button>
-        <button class="btn" id="dlSelected">Download Selected</button>
-        <button class="btn primary" id="dlAll">Download All</button>
-      </div>
-    </div>
+    <span class="meter hidden" id="updateBar"><i></i></span>
+    <button class="link hidden" id="updateNews">What's New</button>
+    <button class="btn primary" id="updateGet">Download</button>
+    <button class="btn plain" id="updateClose" data-icon="close" aria-label="Dismiss"></button>
+  </div>
+  <div class="banner ok hidden" id="updatedBanner" data-icon="check">
+    <b class="meta" id="updatedTitle"></b>
+    <button class="btn" id="updatedNews">What's New</button>
+    <button class="btn plain" id="updatedClose" data-icon="close" aria-label="Dismiss"></button>
   </div>
 
-  <script src="app.js"></script>
+  <main class="columns">
+    <!-- Each option's full explanation is its tooltip. The short lines (.detail) go first
+         when the window is small. Only the box itself is clickable, so a click on a line
+         (to bring the window forward, say) never changes a setting. -->
+    <section class="options" id="options">
+      <div class="card folders">
+        <h2>Folders</h2>
+        <div class="frow">
+          <div class="fhead"><b>Stitched videos</b><button class="btn small" id="pickOut" aria-label="Choose the folder for stitched videos">Choose…</button></div>
+          <div class="fpath" id="outPath"></div>
+          <div class="problem hidden" id="outWarn" data-icon="warn"><span></span></div>
+          <div class="space hidden" id="outSpace"><span class="meter"><i></i></span><span></span></div>
+        </div>
+        <div class="frow">
+          <div class="fhead"><b>Raw HEVC chunks</b>
+            <button class="link hidden" id="chunksDefault" title="Keep the raw chunks in a folder inside the stitched videos folder">Use Default</button>
+            <button class="btn small" id="pickChunks" aria-label="Choose the folder for raw HEVC chunks">Choose…</button></div>
+          <div class="fpath" id="chunksPath"></div>
+          <div class="problem hidden" id="chunksWarn" data-icon="warn"><span></span></div>
+          <div class="space hidden" id="chunksSpace"><span class="meter"><i></i></span><span></span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Cameras and sound <span class="next hidden" id="nextSync">From the next sync on</span></h2>
+        <div title="Each camera is about a third of the transfer. The comma's WiFi is the limit, so fewer cameras is the only way to finish sooner. Unchecked cameras are never downloaded.">
+          <div class="cams">
+            <span><input type="checkbox" id="camRoad" aria-label="Road camera" />Road</span>
+            <span><input type="checkbox" id="camWide" aria-label="Wide camera" />Wide</span>
+            <span><input type="checkbox" id="camDriver" aria-label="Driver camera" />Driver</span>
+          </div>
+          <small class="detail">Fewer cameras download faster</small>
+        </div>
+        <div class="opt" title="Adds the recorded audio to the video when it's available">
+          <input type="checkbox" id="audio" aria-label="Include microphone audio" /><div>Include microphone audio</div>
+        </div>
+        <div class="opt" title="Reclaims space automatically once a drive is rendered">
+          <input type="checkbox" id="clean" aria-label="Delete raw chunks after stitching" /><div>Delete raw chunks after stitching</div>
+        </div>
+        <div class="caution hidden" id="camWarn" data-icon="warn"><span>Unchecked cameras aren't saved anywhere, and the comma deletes old drives when it fills up.</span></div>
+      </div>
+
+      <div class="card">
+        <h2>Extra videos</h2>
+        <div class="opt" title="One extra file: 2 angles side by side, or 3 with the primary on top and the other two below. Set the third camera to None to combine just two.">
+          <input type="checkbox" id="combined" aria-label="Combined multi-angle video" />
+          <div>Combined multi-angle<small class="detail" data-why="Needs at least two cameras">Two or three cameras in one video</small></div>
+        </div>
+        <div class="roles hidden" id="roles">
+          <select id="primaryCam" title="Primary camera" aria-label="Primary camera"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option></select>
+          <select id="secondaryCam" title="Secondary camera" aria-label="Secondary camera"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option></select>
+          <select id="tertiaryCam" title="Tertiary camera" aria-label="Tertiary camera"><option value="road">Road</option><option value="wide">Wide</option><option value="driver">Driver</option><option value="none">None</option></select>
+        </div>
+        <div class="opt" title="A video for a VR headset. 360°: the wide camera in front, the driver camera behind you, and the sharper road camera over the center. 180°: only the half in front of you, from the driver camera, the wide camera, or the wide one with the road camera over its center.">
+          <input type="checkbox" id="with360" aria-label="360/180 video for VR headsets" />
+          <div>360/180 for VR headsets<small class="detail"></small></div>
+        </div>
+        <div class="roles hidden" id="vrRoles">
+          <select id="vrView" title="What the 360/180 video shows. Each choice makes its own file." aria-label="What the 360/180 video shows"><option value="360">360° all around</option><option value="driver">180° driver</option><option value="wide">180° wide</option><option value="wide-road">180° wide + road</option></select>
+          <select id="vrQuality" title="Best: up to 8K, as sharp as headsets can play. Takes the longest, and many times longer on an older computer. High: up to 5.7K. Standard: 4K, plays on nearly everything. Low: the fastest and smallest." aria-label="Quality of the 360/180 video"><option value="best">Best quality</option><option value="high">High quality</option><option value="standard">Standard quality</option><option value="low">Low quality</option></select>
+        </div>
+        <div class="opt" title="A portrait file made for phone screens: the wide cam (with the road cam sharpened over its center) stacked with the driver cam.">
+          <input type="checkbox" id="withVertical" aria-label="Vertical video for phones" />
+          <div>Vertical for phones<small class="detail" data-why="Needs the wide and driver cameras">Wide and driver, stacked</small></div>
+          <select id="verticalPos" title="Where the driver camera goes" aria-label="Driver camera in the vertical video"><option value="bottom">Driver below</option><option value="top">Driver on top</option></select>
+        </div>
+        <div class="order hidden" id="extrasOrder" title="On: every drive's road, wide and driver videos are made first, so you can watch them sooner, and the extra videos after that. Off: each drive's extra videos are made right after its own. Works during a sync too.">
+          <div class="opt"><div>Individual videos first<small class="detail"></small></div>
+            <input type="checkbox" class="switch" role="switch" id="extrasLast" aria-label="Individual videos first" /></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="work">
+      <div class="actions">
+        <button class="btn big primary" id="indexBtn" data-icon="list">Index Drives</button>
+        <button class="btn big danger hidden" id="stopBtn" data-icon="stop">Stop</button>
+      </div>
+      <div class="progress hidden" id="progress">
+        <small id="batchLine"></small>
+        <div class="meter" id="bar"><i></i></div>
+        <div class="numbers"><small id="numbers"></small><small id="status"></small></div>
+        <div class="tip hidden" id="wifiTip" data-icon="bulb">
+          <small title="This computer reaches the comma over Wi-Fi, so every byte crosses two wireless hops. Ethernet leaves only the comma's own hop.">Connecting this computer to the router with Ethernet can make transfers faster.</small>
+          <button class="link" id="wifiTipOff">Don't show again</button>
+        </div>
+      </div>
+      <div class="output">
+        <div class="ohead">
+          <h2 title="Shows the last 2,000 lines; each run's full log is saved.">Output</h2>
+          <button class="btn small" id="logsBtn">Show Logs</button>
+        </div>
+        <pre class="selectable empty" id="log" tabindex="0">Output will appear here…</pre>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="main.js"></script>
 </body>
 </html>

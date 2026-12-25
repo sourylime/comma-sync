@@ -1,0 +1,671 @@
+// The main window: folders, cameras, extra videos, and the run. It is always there (hidden
+// at most), so it also keeps track of the run for the other windows and the tray, and does
+// what goes on by itself: automatic syncs, notifications, the update check.
+import {
+  $, ask, bind, byteText, cameras, CAMS, canMake, Channel, chunksDir, copyText, diskText, emit, firstRun,
+  folderProblems, get, info, install, invoke, listen, live, onSetting, opts, plural, ready, reopen, say,
+  set, setBar, show, stampNow, VR, vrView,
+} from "./common.js";
+
+firstRun();
+const isBeta = /beta/i.test(info.name);
+show("beta", isBeta);
+
+// ---- the run -------------------------------------------------------------------
+const blank = () => ({
+  running: false, stopping: false,
+  routes: [],              // what it was asked to do; Sync New finds its drives by itself
+  total: 0, index: 0,      // "drive 3 of 7", as the core counts them
+  phase: "", route: "",
+  progress: null, rate: 0, status: "",
+  transferred: new Set(), done: new Set(), failed: new Set(),
+  watchable: new Set(),    // individual videos done, extra ones still to come
+  cams: [], audio: true,   // what it downloads, settled when it started
+  sent: null,              // the settings the core has, once it runs
+  driveBytes: 0, driveTotal: 0, runBytes: 0, runTotal: 0, finishedBytes: 0,
+  wifi: false, busy: "",
+});
+let run = blank();
+let byItself = false; // the run under way is an automatic sync
+
+const counter = () => (run.total && run.index
+  ? `${run.phase === "extras" ? "Extra videos · drive" : "Drive"} ${run.index}/${run.total}` : "");
+// While everything downloads first nothing is stitched yet, so "0 done" would read as stuck.
+function tally() {
+  if (run.phase === "download") return `${run.transferred.size} transferred`;
+  const watchable = new Set([...run.watchable, ...run.done]).size;
+  return watchable > run.done.size ? `${watchable} ready to watch` : `${run.done.size} done`;
+}
+const transferring = () => !run.phase || run.phase === "download";
+
+function etaText(secs) {
+  if (!isFinite(secs) || secs < 0) return "";
+  if (secs < 90) return "under 2 min left";
+  const m = Math.round(secs / 60);
+  return m < 60 ? `about ${m} min left` : `about ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min left`;
+}
+// "4.2 of 9.8 GB · about 6 min left" while transferring.
+function transferSummary() {
+  if (!transferring() || !run.rate) return "";
+  const whole = run.runTotal > 0;
+  const total = whole ? Math.max(run.runTotal, run.runBytes) : run.driveTotal;
+  const done = whole ? run.runBytes : run.driveBytes;
+  if (!total) return "";
+  return `${byteText(done)} of ${byteText(total)}${whole ? "" : " (this drive)"} · ${etaText((total - done) / (run.rate * 1e6))}`;
+}
+
+async function start(args, routes = [], auto = false) {
+  if (run.running || updating) return;
+  run = blank();
+  byItself = auto;
+  run.running = true;
+  run.routes = routes;
+  run.total = routes.length;
+  run.cams = cameras();
+  run.audio = get("audio");
+  lines = [];
+  log("", true);
+  startBatteryWatch();
+  draw(true);
+  const has = live(run.cams);
+  try {
+    await invoke("start_job", { opts: opts(), args, when: stampNow() });
+    run.sent = has;
+    switchLive(); // whatever was switched in the meantime
+  } catch (e) {
+    log("!! " + e);
+    ended(null);
+  }
+}
+
+// Passes on what was switched since the run started. The core takes it up at the next step.
+function switchLive() {
+  if (!run.running || run.stopping || !run.sent) return;
+  const now = live(run.cams);
+  const settings = Object.fromEntries(Object.entries(now).filter(([k, v]) => run.sent[k] !== v));
+  if (!Object.keys(settings).length) return;
+  Object.assign(run.sent, settings);
+  invoke("switch_live", { settings }).catch(() => {}); // it has just finished
+}
+
+function stop() {
+  if (markStopping()) invoke("cancel_job");
+}
+function markStopping() {
+  if (!run.running || run.stopping) return false;
+  run.stopping = true;
+  run.status = "Stopping…";
+  log("==> Stopping…");
+  draw(true);
+  return true;
+}
+listen("core-stopping", markStopping); // quitting stops it without asking this page
+
+async function ended(code) {
+  if (!run.running) return;
+  if (code === 3 && !run.busy) {
+    run.busy = "Another Comma Sync run is already working on this footage folder. Wait for it to finish (or stop it in the app that started it), then try again.";
+  }
+  run.running = false;
+  drawOptions();
+  run.route = "";
+  run.progress = null;
+  log(run.stopping ? "— stopped —" : "— all done —");
+  stopBatteryWatch();
+  if (!run.stopping && !run.busy) notifyFinished();
+  draw(true);
+  emit("run-ended");
+  checkFolders();
+  checkSpace();
+  if (run.busy && !byItself) {
+    await invoke("show_main_window");
+    say("Already syncing", run.busy);
+  }
+}
+
+listen("core-done", (e) => ended(e.payload));
+listen("core-stderr", (e) => plain(e.payload));
+listen("core-event", (e) => {
+  let ev;
+  try { ev = JSON.parse(e.payload); } catch { plain(e.payload); return; }
+  apply(ev);
+});
+function plain(line) {
+  if (!line.trim()) return;
+  log(line);
+  if (line.includes("already working on this footage folder")) {
+    const s = line.replace("!! ", "");
+    run.busy = s[0].toUpperCase() + s.slice(1);
+  }
+}
+
+function apply(ev) {
+  let now = true; // worth showing at once, unlike each step of a bar
+  switch (ev.type) {
+    case "progress":
+      now = false;
+      run.progress = ev.phase === "stitch" ? null : (ev.percent || 0) / 100;
+      if (ev.phase === "stitch" || ev.phase === "analyze" || ev.phase === "render") {
+        run.rate = 0;
+        run.status = ev.phase === "stitch" ? "Stitching video…"
+          : ev.phase === "analyze" ? (ev.message || "Analyzing") + "…"
+          : `Rendering ${ev.message || "video"}…`;
+      } else {
+        const checking = ev.message === "verifying"; // the bytes are in; comparing them with the comma's
+        if (checking) run.rate = 0; else if (ev.rateMBps > 0) run.rate = ev.rateMBps;
+        run.status = (checking ? "Verifying" : "Downloading") + (ev.route ? " · " + ev.route : "");
+        if (ev.totalBytes > 0) {
+          run.driveTotal = ev.totalBytes;
+          run.driveBytes = ev.doneBytes || 0;
+          run.runBytes = run.finishedBytes + run.driveBytes;
+        }
+      }
+      if (run.stopping) run.status = "Stopping…";
+      if (ev.route) run.route = ev.route;
+      break;
+    case "routedone":
+      if (!ev.route) break;
+      if (ev.phase === "download") { // a finished transfer isn't a finished drive
+        run.transferred.add(ev.route);
+        run.finishedBytes += run.driveTotal;
+        run.driveBytes = run.driveTotal = 0;
+        run.runBytes = run.finishedBytes;
+      } else if (ev.phase === "videos") {
+        run.watchable.add(ev.route);
+        if (run.route === ev.route) run.route = "";
+      } else {
+        run.done.add(ev.route);
+        run.failed.delete(ev.route);
+        if (run.route === ev.route) run.route = "";
+      }
+      break;
+    case "plan": // how many drives this run covers, before any transfer starts
+      if (ev.total > 0) run.total = ev.total;
+      if (ev.totalBytes > 0) run.runTotal = ev.totalBytes;
+      run.index = 0;
+      log(ev.message);
+      break;
+    case "drive":
+      run.progress = null;
+      if (ev.index > 0) run.index = ev.index;
+      if (ev.total > 0) run.total = ev.total;
+      if (ev.route) run.route = ev.route;
+      run.phase = ev.phase || "";
+      if (ev.message) log("==> " + ev.message);
+      break;
+    case "link":
+      run.wifi = ev.phase === "wifi";
+      break;
+    case "log":
+    case "done":
+      run.progress = null;
+      log(ev.message);
+      break;
+    case "error":
+      if (ev.message) log("!! " + ev.message);
+      if (ev.route && !run.done.has(ev.route)) run.failed.add(ev.route);
+      break;
+    case "phasedone":
+      log(ev.message);
+      // Every drive that is going to download has: the comma can be put away.
+      if (ev.phase === "download" && ev.total > 0) {
+        const got = ev.index || 0, left = ev.total - got;
+        notify(left ? "Transfers finished" : "Transfers complete",
+          `${got} of ${plural(ev.total, "drive")} downloaded` +
+          (left ? ` — ${left} didn't finish and will be picked up next sync` : "") +
+          (got ? ". Stitching continues." : ""));
+      } else if (ev.phase === "videos" && ev.index > 0) {
+        notify("Ready to watch", `The individual videos of ${plural(ev.index, "drive")} are done. The extra videos are being made now.`);
+      }
+      break;
+    default:
+      return;
+  }
+  draw(now);
+}
+
+// ---- showing it ----------------------------------------------------------------
+// Progress comes many times a second; the windows get it at most four times a second. A
+// hidden window's timers may hardly run, so what can go out right away does.
+let drawnAt = 0, drawTimer = null;
+function draw(now = false) {
+  const wait = 250 - (Date.now() - drawnAt);
+  if (now || wait <= 0) {
+    clearTimeout(drawTimer);
+    drawTimer = null;
+    drawnAt = Date.now();
+    drawRun();
+    share();
+  } else {
+    drawTimer ??= setTimeout(() => draw(true), wait);
+  }
+}
+
+function drawRun() {
+  const on = run.running;
+  show("stopBtn", on);
+  $("stopBtn").disabled = run.stopping;
+  $("indexBtn").classList.toggle("primary", !on);
+  show("progress", on);
+  if (on) {
+    $("batchLine").textContent = counter() ? `${counter()} · ${tally()}` : run.total > 1 ? `${run.total} drives` : "";
+    show("batchLine", $("batchLine").textContent);
+    $("bar").classList.toggle("busy", run.progress === null);
+    setBar($("bar"), run.progress ?? 0);
+    $("numbers").textContent = run.progress === null ? "" : [
+      Math.floor(run.progress * 100) + "%",
+      run.rate ? run.rate.toFixed(1) + " MB/s" : "",
+      transferSummary(),
+    ].filter(Boolean).join(" · ");
+    $("status").textContent = run.status || "Working…";
+    show("wifiTip", run.wifi && get("wifiTip") && transferring());
+  }
+  drawTaskbar();
+  drawTray();
+  if (on !== wasOn) fit(); // the output needs more room while the bar shows
+  wasOn = on;
+}
+let wasOn = false;
+
+let onTaskbar = "";
+function drawTaskbar() {
+  const running = run.running && get("taskbar");
+  const percent = running && run.progress !== null ? Math.floor(run.progress * 100) : null;
+  if (onTaskbar === `${running} ${percent}`) return;
+  onTaskbar = `${running} ${percent}`;
+  invoke("taskbar", { running, percent }).catch(() => {});
+}
+
+// What the other windows show of the run.
+function share() {
+  emit("run", {
+    running: run.running, stopping: run.stopping, route: run.route, progress: run.progress, rate: run.rate,
+    status: run.status, counter: counter(), tally: tally(), routes: run.routes,
+    transferred: [...run.transferred], watchable: [...run.watchable], done: [...run.done], failed: [...run.failed],
+    blocked: updating ? "A new version of Comma Sync is being installed." : blocked(), commaHere: auto.here, chooseOrder,
+  });
+}
+listen("hello", share);
+listen("do", (e) => {
+  const { action, args, routes } = e.payload;
+  if (action === "start") start(args, routes);
+  else if (action === "stop") stop();
+  else if (action === "update") offerUpdate();
+  else if (action === "order-taken") chooseOrder = false;
+});
+
+// ---- output --------------------------------------------------------------------
+const MAX_LINES = 2000; // each run's full log is saved
+let lines = [], logTimer = null;
+function log(text, now = false) {
+  if (text) {
+    lines.push(...text.split("\n"));
+    if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+  }
+  if (now) drawLog(); else logTimer ??= setTimeout(drawLog, 200);
+}
+function drawLog() {
+  clearTimeout(logTimer);
+  logTimer = null;
+  const e = $("log");
+  const atEnd = e.scrollHeight - e.scrollTop - e.clientHeight < 40; // else someone is reading back
+  e.textContent = lines.length ? lines.join("\n") : "Output will appear here…";
+  e.classList.toggle("empty", !lines.length);
+  if (atEnd) e.scrollTop = e.scrollHeight;
+}
+
+// ---- buttons -------------------------------------------------------------------
+$("indexBtn").onclick = () => invoke("open_window", { name: "drives" });
+$("stopBtn").onclick = stop;
+$("settingsBtn").onclick = () => invoke("open_window", { name: "settings" });
+$("logsBtn").onclick = () => invoke("show_logs");
+$("wifiTipOff").onclick = () => set("wifiTip", false);
+addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.shiftKey && e.key.toLowerCase() === "s") { e.preventDefault(); syncNew(); }
+  else if (e.key === ".") { e.preventDefault(); stop(); }
+});
+
+// "Let me choose": the drives window shows the list to put in order.
+let chooseOrder = false;
+async function syncNew() {
+  if (run.running || updating) return;
+  if (get("syncOrder") === "choose") {
+    chooseOrder = true;
+    await invoke("open_window", { name: "drives" });
+    share();
+  } else {
+    if (!document.hasFocus()) await invoke("show_main_window"); // it may have something to ask
+    if (await ready()) start(["sync"]);
+  }
+}
+listen("tray", (e) => {
+  if (e.payload === "sync") syncNew();
+  else if (e.payload === "stop") stop();
+  else if (e.payload === "footage") invoke("open_footage", { output: get("out") });
+  else invoke("open_window", { name: e.payload });
+});
+
+// ---- folders -------------------------------------------------------------------
+let problems = { out: null, chunks: null };
+const blocked = () => problems.out || problems.chunks || "";
+
+function drawFolders() {
+  $("outPath").textContent = $("outPath").title = get("out");
+  $("chunksPath").textContent = get("chunks") || "Inside the stitched videos folder";
+  $("chunksPath").title = chunksDir();
+  show("chunksDefault", get("chunks"));
+  for (const [id, why] of [["outWarn", problems.out], ["chunksWarn", problems.chunks]]) {
+    $(id).lastElementChild.textContent = why || "";
+    show(id, why);
+  }
+  fit();
+}
+let checking = false;
+async function checkFolders() {
+  if (checking) return; // a share that went away can take a while to say so
+  checking = true;
+  const was = blocked();
+  problems = await folderProblems();
+  checking = false;
+  drawFolders();
+  if (was !== blocked()) { share(); checkSpace(); }
+}
+async function checkSpace() {
+  const paths = [get("out"), chunksDir()];
+  const rooms = (await invoke("folder_space", { paths }).catch(() => null)) || [];
+  if (paths[0] !== get("out") || paths[1] !== chunksDir()) return; // changed meanwhile
+  ["outSpace", "chunksSpace"].forEach((id, i) => {
+    const r = rooms[i], ok = r && r.total > 0 && !(i ? problems.chunks : problems.out);
+    show(id, ok);
+    if (!ok) return;
+    const [meter, text] = $(id).children;
+    setBar(meter, (r.total - r.free) / r.total);
+    meter.classList.toggle("low", r.free / r.total < 0.1);
+    text.textContent = `${diskText(r.free)} free of ${diskText(r.total)}`;
+  });
+  fit();
+}
+async function pick(key) {
+  const dir = await invoke("pick_folder", { start: key === "out" ? get("out") : chunksDir() });
+  if (!dir) return;
+  set(key, dir);
+  set("foldersConfirmed", true);
+}
+$("pickOut").onclick = () => pick("out");
+$("pickChunks").onclick = () => pick("chunks");
+$("chunksDefault").onclick = () => set("chunks", "");
+// It clears by itself once the drive is plugged in.
+setInterval(checkFolders, 5000);
+setInterval(checkSpace, 60000);
+addEventListener("focus", () => { checkFolders(); checkSpace(); });
+
+// ---- cameras and extra videos --------------------------------------------------
+for (const id of ["camRoad", "camWide", "camDriver", "audio", "clean", "combined", "primaryCam", "secondaryCam",
+  "tertiaryCam", "with360", "vrView", "vrQuality", "withVertical", "verticalPos", "extrasLast"]) bind(id);
+
+function drawOptions() {
+  const cams = cameras(), can = canMake(), vr = VR[vrView()];
+  Object.assign($("with360").closest(".opt").querySelector(".detail").dataset, { what: vr.what, why: vr.needs });
+  for (const [, id] of CAMS) $(id).disabled = cams.length === 1 && get(id); // never none
+  for (const [id, ok] of [["combined", can.combined], ["with360", can.vr360], ["withVertical", can.vertical]]) {
+    const row = $(id).closest(".opt"), detail = row.querySelector(".detail");
+    detail.dataset.what ??= detail.textContent;
+    $(id).disabled = !ok;
+    row.classList.toggle("off", !ok); // then it says why, however small the window is
+    detail.textContent = ok ? detail.dataset.what : detail.dataset.why;
+  }
+  show("roles", get("combined") && can.combined);
+  show("vrRoles", can.vrAny && (get("with360") || !can.vr360)); // also the way to a view that can be made
+  show("vrQuality", get("with360") && can.vr360);
+  show("verticalPos", get("withVertical") && can.vertical);
+  show("extrasOrder", (get("combined") && can.combined) || (get("with360") && can.vr360) || (get("withVertical") && can.vertical));
+  const why = $("extrasLast").closest(".opt").querySelector(".detail");
+  why.textContent = get("extrasLast") ? "Extras wait until every drive is done" : "Extras are made drive by drive";
+  // What a sync downloads is settled when it starts.
+  show("nextSync", run.running && (run.cams.join() !== cams.join() || run.audio !== get("audio")));
+  show("camWarn", get("clean") && cams.length < 3);
+  for (const id of ["primaryCam", "secondaryCam", "tertiaryCam"]) {
+    for (const o of $(id).options) o.hidden = o.disabled = o.value !== "none" && !cams.includes(o.value);
+  }
+  fit();
+}
+// The combined layout only uses cameras that are downloaded, each once.
+function fixRoles() {
+  const cams = cameras();
+  if (cams.length < 2) return;
+  const free = (...taken) => cams.find((c) => !taken.includes(c));
+  if (!cams.includes(get("primaryCam"))) set("primaryCam", free(get("secondaryCam")));
+  const p = get("primaryCam");
+  if (!cams.includes(get("secondaryCam")) || get("secondaryCam") === p) set("secondaryCam", free(p));
+  const s = get("secondaryCam"), t = get("tertiaryCam");
+  if (t !== "none" && (!cams.includes(t) || t === p || t === s)) set("tertiaryCam", free(p, s) || "none");
+}
+
+// The short explanations show when there is room for them, and the folders take less of it
+// when there is little. It scrolls only as a last resort, when warnings fill a window that is
+// already small.
+function fit() {
+  const o = $("options"), body = document.body.classList;
+  body.remove("compact", "tight");
+  for (const c of ["compact", "tight"]) if (o.scrollHeight > o.clientHeight + 1) body.add(c);
+}
+addEventListener("resize", fit);
+
+onSetting((k) => {
+  if (k === "out" || k === "chunks") { drawFolders(); checkFolders(); checkSpace(); }
+  else if (/^cam/.test(k) || /Cam$/.test(k)) { fixRoles(); drawOptions(); }
+  else if (["audio", "clean", "combined", "with360", "vrView", "withVertical", "extrasLast"].includes(k)) drawOptions();
+  else if (k === "wifiTip" || k === "taskbar") drawRun();
+  else if (k === "tray") setTray();
+  else if (k === "autoSync") watchForComma();
+  else if (k === "theme") invoke("set_appearance", { theme: get("theme") });
+  else if (k === "autoUpdate") { if (get(k)) checkUpdate(); else if (!updating) { release = null; drawUpdate(); } }
+  else if (k === "oneClick") drawUpdate();
+  switchLive();
+});
+
+// ---- banners -------------------------------------------------------------------
+$("ffmpegCmd").textContent = install("ffmpeg");
+$("ffmpegThen").textContent = reopen && "." + reopen;
+$("ffmpegCopy").onclick = () => copyText(install("ffmpeg"));
+$("ffmpegCheck").onclick = checkTools;
+async function checkTools() {
+  const t = await invoke("tools");
+  show("ffmpegBanner", !t.ffmpeg || !t.ffprobe);
+  fit();
+}
+
+// A newer version is only ever pointed out, unless "Install updates for me" is on: then the
+// button puts it in, after asking once.
+let release = null;       // the newer version on GitHub, once there is one
+let updating = null;      // how far putting it in is: { text, done } (done is 0 to 1, or null)
+let cantUpdate = isBeta;  // whether this copy can't replace itself
+if (!isBeta) invoke("update_support").then((s) => { cantUpdate = !s.kind; drawUpdate(); }, () => { cantUpdate = true; });
+
+async function checkUpdate() {
+  if (!get("autoUpdate") || updating) return;
+  await lookForUpdate();
+}
+async function lookForUpdate() {
+  const r = await invoke("check_update").catch(() => null); // offline: try again later
+  if (r?.updateAvailable) { release = r; drawUpdate(); }
+}
+function drawUpdate() {
+  const r = release, oneClick = get("oneClick") && !cantUpdate;
+  show("updateBanner", r);
+  if (r) {
+    $("updateTitle").textContent = `Update available — ${r.tag}`;
+    $("updateSub").textContent = updating ? updating.text
+      : `You're on ${info.version}. ` + (oneClick ? "Installs itself, then opens again." : "Download the latest version.");
+    $("updateGet").textContent = oneClick ? "Update…" : "Download";
+    $("updateGet").title = oneClick ? "Downloads and installs it, after asking once"
+      : "Opens the release page. Settings, About can install updates for you.";
+    show("updateGet", !updating);
+    show("updateNews", oneClick && !updating);
+    show("updateClose", !updating);
+    show("updateBar", updating);
+    $("updateBar").classList.toggle("busy", updating?.done === null);
+    setBar($("updateBar"), updating?.done ?? 0);
+  }
+  fit();
+}
+const openRelease = () => invoke("open_url", { url: release.url }).catch((e) => log("!! " + e));
+$("updateNews").onclick = openRelease;
+$("updateGet").onclick = () => (get("oneClick") && !cantUpdate ? offerUpdate() : openRelease());
+$("updateClose").onclick = () => { release = null; drawUpdate(); };
+
+async function offerUpdate() {
+  if (!release) await lookForUpdate();
+  if (!release || updating || cantUpdate) return;
+  if (run.running) { say("A sync is running", "The update can be installed once the sync is done."); return; }
+  const tag = release.tag;
+  if (!(await ask(`Update to ${tag}?`,
+    "Comma Sync downloads it from the project's GitHub page and checks it, then closes and opens again as the new version. " +
+    "Your settings and footage stay as they are." + (info.os === "linux" ? "\n\nYour system may ask for your password to install it." : ""),
+    "Update Now", "Cancel"))) return;
+  if (updating || run.running) return;
+  const step = (text, done) => { updating = { text, done }; drawUpdate(); };
+  step("Starting…", null);
+  set("updatingTo", tag); // so that the new version can say how it went
+  share();
+  const lines = new Channel();
+  lines.onmessage = (l) => {
+    let ev;
+    try { ev = JSON.parse(l); } catch { return; }
+    if (ev.type === "progress") step(ev.message, ev.percent < 100 ? (ev.percent || 0) / 100 : null);
+  };
+  try {
+    await invoke("install_update", { lines });
+    invoke("quit"); // it opens again by itself
+  } catch (e) {
+    updating = null;
+    set("updatingTo", "");
+    drawUpdate();
+    share();
+    const why = String(e);
+    if (await ask("The update couldn't be installed",
+      `${why[0].toUpperCase()}${why.slice(1)}.\n\nNothing was changed. You can still download it from GitHub.`, "Open GitHub Page", "Close")) openRelease();
+  }
+}
+// The first start after an update says how it went.
+function afterUpdate() {
+  const tag = get("updatingTo");
+  if (!tag) return;
+  set("updatingTo", "");
+  if (tag.replace(/^v/, "") !== info.version) {
+    say("The update didn't go through", `This is still version ${info.version}, and it works as before. You can try again, or download ${tag} from GitHub.`);
+    return;
+  }
+  $("updatedTitle").textContent = `Updated to ${tag}`;
+  show("updatedBanner", true);
+  $("updatedNews").onclick = () => invoke("open_url", { url: `https://github.com/sourylime/comma-sync/releases/tag/${tag}` });
+  $("updatedClose").onclick = () => { show("updatedBanner", false); fit(); };
+  fit();
+}
+setInterval(checkUpdate, 12 * 3600 * 1000); // for an app that is left open
+
+// ---- notifications and battery -------------------------------------------------
+function notify(title, body, urgent = false) {
+  if (get("notifyOn")) invoke("notify", { title, body, urgent }).catch(() => {});
+}
+function notifyFinished() {
+  const done = run.done.size, failed = run.failed.size;
+  if (!done && !failed) { notify("Sync finished", "There were no new drives to stitch."); return; }
+  notify(failed ? "Stitching finished" : "Stitching complete",
+    `${plural(done, "drive")} stitched` + (failed ? `, ${failed} with problems — see the log` : "") + ".");
+}
+
+// A computer that dies partway loses the file in progress (the next run redoes it).
+let batteryTimer = null, warnedAt = 101;
+function startBatteryWatch() {
+  stopBatteryWatch();
+  warnedAt = 101;
+  batteryTimer = setInterval(async () => {
+    const b = await invoke("battery").catch(() => null);
+    if (!b) return;
+    if (!b.onBattery) { warnedAt = 101; return; }
+    const level = b.percent <= 5 ? 5 : b.percent <= 10 ? 10 : 101;
+    if (level >= warnedAt) return;
+    warnedAt = level;
+    if (level === 5) notify(`Battery at ${b.percent}% — plug in now`, "Comma Sync is still working. If the computer shuts down, the next sync resumes where it stopped.", true);
+    else notify(`Battery at ${b.percent}%`, "Comma Sync is still transferring or stitching — plug in to let it finish.", true);
+  }, 30000);
+}
+function stopBatteryWatch() { clearInterval(batteryTimer); }
+
+// ---- tray ----------------------------------------------------------------------
+let trayText = "";
+async function setTray() {
+  trayText = "";
+  try {
+    await invoke("set_tray", { on: get("tray") });
+    drawTray();
+  } catch (e) {
+    set("tray", false);
+    emit("tray-failed", String(e));
+  }
+}
+function drawTray() {
+  if (!get("tray")) return;
+  const text = !run.running ? "Nothing running" : [
+    counter() ? `${counter()}, ${tally()}` : "Working",
+    run.progress === null ? "" : Math.floor(run.progress * 100) + "%",
+  ].filter(Boolean).join(", ");
+  if (text === trayText) return;
+  trayText = text;
+  invoke("tray_status", { text, running: run.running }).catch(() => {});
+}
+
+// ---- sync automatically when the comma comes home ------------------------------
+// A quiet look every few minutes: the comma's last address and its name, never the whole
+// network. It syncs only when the comma was away for a while (it came home from a drive),
+// or at the first sighting after starting if the last automatic sync was over an hour ago;
+// never again and again while the comma sits on the network.
+const LOOK_EVERY = 3 * 60000, AWAY = 10 * 60000;
+const auto = { here: false, awaySince: 0, timer: null, looking: false };
+function watchForComma() {
+  clearInterval(auto.timer);
+  auto.here = false;
+  auto.awaySince = 0; // not seen since starting
+  if (get("autoSync")) {
+    auto.timer = setInterval(lookForComma, LOOK_EVERY);
+    setTimeout(lookForComma, 15000);
+  }
+  share();
+}
+async function lookForComma() {
+  if (!get("autoSync") || auto.looking || run.running || updating) return;
+  auto.looking = true;
+  const here = await invoke("comma_here", { output: get("out"), address: get("commaAddress").trim() }).catch(() => false);
+  auto.looking = false;
+  if (!get("autoSync") || run.running || updating) return;
+  const was = auto.here;
+  auto.here = here;
+  if (here !== was) share();
+  if (!here) { if (was) auto.awaySince = Date.now(); return; }
+  if (auto.awaySince === null) return;
+  const home = auto.awaySince ? Date.now() - auto.awaySince > AWAY : Date.now() - get("lastAutoSync") > 3600000;
+  auto.awaySince = null;
+  if (!home) return;
+  const b = await invoke("battery").catch(() => null);
+  if (b?.onBattery && b.percent < 20) return;
+  if (!(await ready(true)) || run.running) return;
+  set("lastAutoSync", Date.now());
+  notify("Comma found", "Syncing new drives automatically.");
+  start(["sync"], [], true);
+}
+
+// ---- go ------------------------------------------------------------------------
+fixRoles();
+drawOptions();
+drawFolders();
+drawRun();
+checkFolders();
+checkSpace();
+checkTools();
+afterUpdate();
+checkUpdate();
+if (get("tray")) setTray();
+if (get("theme") !== "auto") invoke("set_appearance", { theme: get("theme") });
+watchForComma();

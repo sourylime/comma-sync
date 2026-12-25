@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
+</head>
+<body class="settings">
+  <nav class="tabs" role="tablist" aria-label="Settings">
+    <button role="tab" id="tab-sync" aria-controls="sync" data-icon="down">Sync</button>
+    <button role="tab" id="tab-connection" aria-controls="connection" data-icon="wifi">Connection</button>
+    <button role="tab" id="tab-outputs" aria-controls="outputs" data-icon="film">Outputs</button>
+    <button role="tab" id="tab-display" aria-controls="display" data-icon="list">Display</button>
+    <button role="tab" id="tab-about" aria-controls="about" data-icon="gear">About</button>
+  </nav>
+
+  <main role="tabpanel" id="sync" aria-labelledby="tab-sync">
+    <h2>Order</h2>
+    <div class="card">
+      <fieldset class="set">
+        <legend>Sync New takes drives</legend>
+        <label><input type="radio" name="syncOrder" value="oldest" />Oldest first</label>
+        <label><input type="radio" name="syncOrder" value="newest" />Newest first</label>
+        <label><input type="radio" name="syncOrder" value="choose" />Let me choose the order each time</label>
+        <small id="orderDetail"></small>
+      </fieldset>
+      <div class="set opt"><input type="checkbox" id="atRiskFirst" aria-label="Download drives the comma is about to delete first" /><div>Download drives the comma is about to delete first
+        <small>When the comma is nearly full it deletes its oldest drives to make room. Drives that would go within about an hour of driving, and aren't synced yet, are taken before everything else — whichever order is chosen above.</small></div></div>
+      <div class="set opt"><input type="checkbox" id="allFirst" aria-label="Download all drives first, then stitch" /><div>Download all drives first, then stitch
+        <small>Every transfer finishes while the comma is reachable, then the drives are rendered in the same order. Off: each drive is stitched right after it downloads. You can switch this during a sync: it counts from the next drive.</small></div></div>
+    </div>
+    <h2>Automatic</h2>
+    <div class="card">
+      <div class="set opt"><input type="checkbox" id="autoSync" aria-label="Sync automatically when the comma comes home" /><div>Sync automatically when the comma comes home
+        <small>While Comma Sync is open, it looks for the comma every few minutes and runs Sync New when it arrives back from a drive. It never sweeps the network to look, and it skips the sync on battery below 20%. With “Let me choose” above, automatic syncs go oldest first.</small>
+        <small class="hidden" id="commaNow"><i class="dot"></i><span></span></small></div></div>
+      <div class="set opt"><input type="checkbox" id="login" aria-label="Open at login" /><div><span id="loginText">Open at login</span>
+        <small>With both on, this computer picks up new drives whenever the car gets home, with no clicks. To close the window meanwhile, turn on the tray icon under Display.</small>
+        <small class="bad hidden" id="loginError"></small></div></div>
+    </div>
+  </main>
+
+  <main role="tabpanel" id="connection" aria-labelledby="tab-connection">
+    <div class="card">
+      <div class="set"><label class="pick">The comma's address
+        <input type="text" id="commaAddress" placeholder="Found automatically" spellcheck="false" autocomplete="off" /></label>
+        <small>Leave this empty: Comma Sync finds your comma by itself. Fill it in only if that doesn't work. The address is on the comma's own screen, under Settings → Network → Advanced, and looks like 192.168.1.50. If the comma isn't there, Comma Sync searches for it as usual.</small></div>
+      <div class="set opt"><input type="checkbox" id="limitSpeed" aria-label="Limit speed for weak power sources" /><div>Limit speed for weak power sources
+        <small>Caps the transfer to about 3 MB/s to lower the comma's power draw. Use it if the comma restarts in the middle of a transfer.</small></div></div>
+    </div>
+  </main>
+
+  <main role="tabpanel" id="outputs" aria-labelledby="tab-outputs">
+    <h2>Trip maps</h2>
+    <div class="card">
+      <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
+        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs the next time they're downloaded or re-stitched while their raw chunks are still here.</small>
+        <small class="caution hidden" id="zstdNote" data-icon="warn"><span>Reading newer comma logs needs zstd. In a terminal, run: <code class="selectable" id="zstdCmd"></code></span></small></div></div>
+      <div class="set"><label class="pick">Map style
+        <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label>
+        <small>Both saves a light and a dark map of each drive. This stays as it is when the app's own appearance changes.</small></div>
+      <div class="set opt"><input type="checkbox" id="mapStreets" aria-label="Show streets on the map" /><div>Show streets on the map
+        <small>The streets come from OpenFreeMap, a free online map. Like any online map, it sees which area it's asked for. Your track and videos stay on this computer. Off: the map shows the route on its own.</small></div></div>
+    </div>
+    <h2>Graphics card</h2>
+    <div class="card">
+      <div class="set"><label class="pick">NVIDIA card for the extra videos
+        <select id="nvCard" disabled><option value="">Automatic</option></select></label>
+        <small id="nvNote">The combined, 360/180 and vertical videos are made on your NVIDIA card when possible. If you have more than one, choose which. This counts from the next sync.</small></div>
+    </div>
+    <p><small>The extra videos (combined, 360/180, vertical), cameras and audio are set in the main window.</small></p>
+  </main>
+
+  <main role="tabpanel" id="display" aria-labelledby="tab-display">
+    <div class="card">
+      <div class="set"><label class="pick">Appearance
+        <select id="theme"><option value="auto">Follow the system</option><option value="light">Light</option><option value="dark">Dark</option></select></label></div>
+      <div class="set opt"><input type="checkbox" id="tray" aria-label="Keep running in the tray" /><div>Keep running in the tray when the window is closed
+        <small>An icon by the clock with the progress, Sync New and Stop. Off: closing the main window quits.</small>
+        <small class="bad hidden" id="trayError"></small></div></div>
+      <div class="set opt"><input type="checkbox" id="taskbar" aria-label="Show progress on the taskbar icon" /><div>Show progress on the taskbar icon
+        <small id="taskbarNote">On Linux, only some desktops can show it.</small></div></div>
+      <div class="set opt"><input type="checkbox" id="notifyOn" aria-label="Notify me when it's done" /><div>Notify me when it's done
+        <small>A notification with a sound when the transfers finish, when stitching finishes, and if the battery drops to 10% or 5% during a sync.</small></div></div>
+      <div class="set opt"><input type="checkbox" id="wifiTip" aria-label="Show the Ethernet tip when transferring over Wi-Fi" /><div>Show the Ethernet tip when transferring over Wi-Fi</div></div>
+    </div>
+  </main>
+
+  <main role="tabpanel" id="about" aria-labelledby="tab-about">
+    <div class="card">
+      <dl>
+        <dt>Version</dt><dd class="selectable" id="version"></dd>
+        <dt>ffmpeg</dt><dd class="selectable" id="ffmpeg"></dd>
+        <dt>zstd (trip maps)</dt><dd class="selectable" id="zstd"></dd>
+      </dl>
+      <div class="set row"><button class="btn" id="logs">Show Logs</button><button class="btn" id="check">Check for Updates</button><button class="btn primary hidden" id="get">Download</button><small id="checked"></small></div>
+    </div>
+    <h2>Updates</h2>
+    <div class="card">
+      <div class="set opt"><input type="checkbox" id="autoUpdate" aria-label="Automatically check for updates" /><div>Automatically check for updates
+        <small>Tells you when a newer version is on GitHub. It only reads the public list of releases and sends no data.</small></div></div>
+      <div class="set opt"><input type="checkbox" id="oneClick" aria-label="Install updates for me" /><div>Install updates for me
+        <small id="oneClickWhy">Adds an Update button next to the news of a new version. It asks once, then downloads it from GitHub, checks it, and opens the new version. Nothing is installed without that click. Off: the button opens the GitHub page, and you install it yourself.</small></div></div>
+    </div>
+  </main>
+  <script type="module" src="settings.js"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Road→wide overlay registration. The default is the measured average for the comma 3X
@@ -156,19 +157,32 @@ func matchOne(widePath, roadPath string, t float64) (roadAlign, float64) {
 }
 
 // alignCache lets the vertical and 360 renders of the same drive share one measurement.
-var alignCache = map[string]roadAlign{}
+// The extras render concurrently, so it is computed ONCE per drive: the first caller
+// measures, any other caller waits for that answer instead of measuring again.
+var (
+	alignCache   = map[string]*alignOnce{}
+	alignCacheMu sync.Mutex
+)
+
+type alignOnce struct {
+	once sync.Once
+	a    roadAlign
+}
 
 // calibrateRoadOverlay measures the road↔wide registration for THIS drive by matching
 // a few frames and taking the median, so the sharp road overlay lands exactly on the
 // matching part of the wide view. Falls back to the measured defaults when the match
 // isn't confident (night, blank scenes) or lands implausibly far from them.
 func calibrateRoadOverlay(widePath, roadPath string) roadAlign {
-	if a, ok := alignCache[widePath]; ok {
-		return a
+	alignCacheMu.Lock()
+	e := alignCache[widePath]
+	if e == nil {
+		e = &alignOnce{}
+		alignCache[widePath] = e
 	}
-	a := calibrateRoadOverlayUncached(widePath, roadPath)
-	alignCache[widePath] = a
-	return a
+	alignCacheMu.Unlock()
+	e.once.Do(func() { e.a = calibrateRoadOverlayUncached(widePath, roadPath) })
+	return e.a
 }
 
 func calibrateRoadOverlayUncached(widePath, roadPath string) roadAlign {

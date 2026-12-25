@@ -4,19 +4,76 @@ name: Release
 # all on the shared Go core):
 #   v1.2.3             -> stable release, marked "Latest"
 #   gui-v1.2.3-beta.1  -> pre-release (beta channel; never marked "Latest")
+#
+# A tag makes a draft, which only the project can see, with the files for all three systems.
+# Nobody is told about it yet, so the files can be checked first.
+#
+# To make a draft public, run this by hand (Actions -> Release -> Run workflow) on the tag, with
+# the tag's name under "go_live" and, if it should wait, a time under "at". That publishes the
+# release and moves main to it.
+#
+# Run by hand without those, it builds and checks everything the same way and makes no draft.
+# The files are kept with the run for a few days.
+#
+# Versions are short: 2.0, not 2.0.0. Cargo and Tauri need three numbers, so they say 2.0.0.
+#
+# The text people read is .github/release-notes.md.
 on:
   push:
     tags:
       - 'v*'
       - 'gui-v*'
   workflow_dispatch:
+    inputs:
+      go_live:
+        description: 'Make this draft public, for example v2.0 (empty: only build)'
+        default: ''
+      at:
+        description: 'When, in UTC, for example 2030-01-31T13:00Z (empty: now)'
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
+  draft:
+    name: Check the version, start a draft
+    if: ${{ !inputs.go_live }}
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.go.outputs.publish }}
+      version: ${{ steps.go.outputs.version }}
+      long: ${{ steps.go.outputs.long }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: go
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          core="$(sed -n 's/^const coreVersion = "\(.*\)"/\1/p' core/update.go)"
+          cargo="$(sed -n 's/^version = "\(.*\)"/\1/p' gui/src-tauri/Cargo.toml | head -1)"
+          tauri="$(python3 -c 'import json; print(json.load(open("gui/src-tauri/tauri.conf.json"))["version"])')"
+          echo "core $core, Cargo.toml $cargo, tauri.conf.json $tauri, $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+          [ -n "$core" ] && [ "$cargo" = "$tauri" ] && { [ "$cargo" = "$core" ] || [ "$cargo" = "$core.0" ]; } ||
+            { echo "::error::the version isn't the same everywhere"; exit 1; }
+          grep -qF "$core" .github/release-notes.md ||
+            { echo "::error::.github/release-notes.md isn't about $core"; exit 1; }
+          echo "version=$core" >> "$GITHUB_OUTPUT"; echo "long=$cargo" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "Not a tag: everything is built, nothing is published."
+            exit 0
+          fi
+          v="${GITHUB_REF_NAME#gui-v}"; v="${v#v}"; v="${v%%-*}"   # gui-v2.1-beta.1 -> 2.1
+          [ "$v" = "$core" ] || { echo "::error::the tag says $v, the code says $core"; exit 1; }
+          pre=""; case "$GITHUB_REF_NAME" in gui-v*) pre=--prerelease ;; esac
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft --verify-tag $pre \
+              --title "Comma Sync ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
+          echo "publish=yes" >> "$GITHUB_OUTPUT"
+
   installers:
-    name: Build & publish installers (${{ matrix.os }})
+    name: Build installers (${{ matrix.os }})
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -46,67 +103,170 @@ jobs:
           mkdir -p ../gui/src-tauri/binaries
           go build -trimpath -ldflags "-s -w" \
             -o "../gui/src-tauri/binaries/comma-sync-${triple}${ext}" .
-      - name: Build installers and publish the release
+      - name: Build the installers
         uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: gui/src-tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "Comma Sync ${{ github.ref_name }}"
-          releaseBody: |
-            **Comma Sync** — pull dashcam footage off your comma and stitch each drive
-            into playable videos (with audio), all on the shared **Go core**. Native
-            SSH/SFTP + device discovery are built in; the only thing you install is
-            `ffmpeg`.
-
-            **Downloads**
-            - **macOS:** `Comma-Sync-macOS.zip` (right‑click → Open on first launch).
-            - **Linux:** `.AppImage` (`chmod +x` then run), `.deb`, or `.rpm`.
-            - **Windows:** the `.msi` or `*-setup.exe` (SmartScreen → More info → Run anyway).
-
-            **Requirement:** `ffmpeg`/`ffprobe` on your PATH
-            (`brew install ffmpeg` / `sudo apt install ffmpeg` / `winget install Gyan.FFmpeg`).
-            **SHA‑256 checksums** are attached for every file.
-
-            Found a bug? [Open an issue](https://github.com/sourylime/comma-sync/issues).
-          prerelease: ${{ startsWith(github.ref_name, 'gui-v') }}
-          releaseDraft: false
-      - name: Publish SHA-256 checksums
+      - name: Collect them, with checksums
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LONG: ${{ needs.draft.outputs.long }}
+          SHORT: ${{ needs.draft.outputs.version }}
         run: |
-          out="$RUNNER_TEMP/SHA256SUMS-${{ runner.os }}.txt"
-          : > "$out"
-          find gui/src-tauri/target/release/bundle -type f \
+          mkdir dist
+          # Only our own: the tools that make the AppImage are left in the same folder.
+          find gui/src-tauri/target/release/bundle -type f -name 'Comma Sync[-_]*' \
             \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \
                -o -name '*.msi' -o -name '*setup.exe' \) -print0 |
             while IFS= read -r -d '' f; do
-              ( cd "$(dirname "$f")" && sha256sum "$(basename "$f")" )
-            done >> "$out"
-          cat "$out"
-          gh release upload "${{ github.ref_name }}" "$out" --clobber -R "${{ github.repository }}"
+              n="$(basename "$f")"; n="${n// /.}"   # GitHub names them like this
+              cp "$f" "dist/${n/"$LONG"/$SHORT}"
+            done
+          cd dist && sha256sum -- * > "../SHA256SUMS-$RUNNER_OS.txt" && mv "../SHA256SUMS-$RUNNER_OS.txt" .
+          cat "SHA256SUMS-$RUNNER_OS.txt"
+      - name: Check what's inside the .deb
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/deb"
+          python3 tools/privacy_check.py files --generic "$RUNNER_TEMP/deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+      - name: Attach them to the draft
+        if: needs.draft.outputs.publish == 'yes'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber -R "$GITHUB_REPOSITORY"
 
   macos-app:
     name: Build macOS app
-    needs: installers          # the installers job creates the GitHub release first
+    needs: draft
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - name: Build the SwiftUI app on the Go core
+      - name: Restore the bundled ffmpeg
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: macos-app/tools
+          key: macos-tools-${{ hashFiles('macos-app/build-ffmpeg.sh') }}
+      - name: Build the bundled ffmpeg from source
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
-          v="${GITHUB_REF_NAME#gui-v}"; v="${v#v}"; v="${v%%-*}"   # v1.1.0 / gui-v1.1.0-beta.1 -> 1.1.0
-          APP_VERSION="$v" bash macos-app/build.sh
-      - name: Package + checksum + upload
+          for t in cmake nasm pkgconf; do command -v "$t" >/dev/null || brew install "$t"; done
+          bash macos-app/build-ffmpeg.sh macos-app/tools "$RUNNER_TEMP/ffmpeg-build"
+      # Signing is off until these repository secrets exist, and the app is then built
+      # exactly as before (ad-hoc signed):
+      #   MACOS_CERT_P12        a "Developer ID Application" certificate, base64
+      #   MACOS_CERT_PASSWORD   the password it was exported with
+      #   NOTARY_KEY_P8         an App Store Connect API key (the .p8 file's text)
+      #   NOTARY_KEY_ID, NOTARY_ISSUER_ID   its ids
+      # Before adding them: the certificate owner's name becomes public. Anyone can read it
+      # from the downloaded app, and it can't be taken back from copies already out there.
+      - name: Set up signing (only if a certificate is configured)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$MACOS_CERT_P12" ]; then
+            echo "No certificate configured: this build is ad-hoc signed."
+            exit 0
+          fi
+          for v in MACOS_CERT_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::MACOS_CERT_P12 is set but $v isn't"; exit 1; }
+          done
+          kc="$RUNNER_TEMP/release.keychain-db"; pass="$(openssl rand -hex 24)"
+          umask 077
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          # Output is dropped: it would put the certificate owner's name in a public log.
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain-db
+          # The certificate's fingerprint, not its name, for the same reason.
+          id="$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          [ -n "$id" ] || { echo "::error::no valid Developer ID Application certificate in MACOS_CERT_P12"; exit 1; }
+          xcrun notarytool store-credentials comma-sync-release --keychain "$kc" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" >/dev/null
+          rm -f "$RUNNER_TEMP/notary.p8"
+          {
+            echo "SIGN_IDENTITY=$id"
+            echo "NOTARY_PROFILE=comma-sync-release"
+            echo "NOTARY_KEYCHAIN=$kc"
+          } >> "$GITHUB_ENV"
+      - name: Build the SwiftUI app on the Go core
+        run: FFMPEG_DIR=macos-app/tools APP_VERSION="${{ needs.draft.outputs.version }}" bash macos-app/build.sh
+      - name: Check the finished app
+        run: |
+          bash macos-app/check-ffmpeg.sh "Comma Sync.app/Contents/MacOS"
+          codesign --verify --deep --strict "Comma Sync.app"
+          python3 tools/privacy_check.py files --generic "Comma Sync.app"
+      - name: Package, with checksums
+        run: |
+          mkdir dist
+          ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" dist/Comma-Sync-macOS.zip
+          # ffmpeg, x264 and x265 are GPL: their source goes out with the programs.
+          tar -cf dist/Comma-Sync-macOS-ffmpeg-source.tar -C macos-app/tools sources
+          cd dist && shasum -a 256 Comma-Sync-macOS.zip Comma-Sync-macOS-ffmpeg-source.tar > SHA256SUMS-macOS.txt
+          cat SHA256SUMS-macOS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+      - name: Attach it to the draft
+        if: needs.draft.outputs.publish == 'yes'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber -R "$GITHUB_REPOSITORY"
+
+  go-live:
+    name: Make it public
+    if: ${{ inputs.go_live }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.go_live }}
+      AT: ${{ inputs.at }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.go_live }}
+          fetch-depth: 0
+      - name: Check that everything is there
         run: |
-          ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" Comma-Sync-macOS.zip
-          shasum -a 256 Comma-Sync-macOS.zip > SHA256SUMS-macOS.txt
-          cat SHA256SUMS-macOS.txt
-          gh release upload "$GITHUB_REF_NAME" Comma-Sync-macOS.zip SHA256SUMS-macOS.txt \
-            --clobber -R "${{ github.repository }}"
+          have="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          echo "$have"
+          for want in 'Comma-Sync-macOS\.zip' 'Comma-Sync-macOS-ffmpeg-source\.tar' '.*\.AppImage' '.*\.deb' \
+                      '.*\.rpm' '.*-setup\.exe' '.*\.msi' SHA256SUMS-Linux.txt SHA256SUMS-Windows.txt SHA256SUMS-macOS.txt; do
+            echo "$have" | grep -qx "$want" || { echo "::error::nothing published: $want is missing"; exit 1; }
+          done
+      - name: Wait for the time
+        if: ${{ inputs.at }}
+        run: |
+          wait=$(( $(date -ud "$AT" +%s) - $(date +%s) ))
+          echo "$wait seconds until $AT"
+          [ "$wait" -lt 18000 ] || { echo "::error::that's more than 5 hours ahead, longer than a job may wait"; exit 1; }
+          [ "$wait" -le 0 ] || sleep "$wait"
+      - name: Publish the release
+        run: |
+          latest=--latest; case "$TAG" in gui-v*) latest="--latest=false" ;; esac
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false $latest
+      - name: Move main to it
+        if: ${{ !startsWith(inputs.go_live, 'gui-v') }}
+        run: git push origin "HEAD:refs/heads/main"

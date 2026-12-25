@@ -39,17 +39,25 @@ const qcamHeadBytes = 24 * 1024
 // head of the file answers it outright, which keeps indexing quick; anything else — or a
 // head too short to be sure — falls through to ffprobe.
 func hasAudioFile(path string) bool {
-	if strings.HasSuffix(path, ".ts") {
-		if f, err := os.Open(path); err == nil {
-			buf := make([]byte, qcamHeadBytes)
-			n, _ := io.ReadFull(f, buf)
-			f.Close()
-			if audio, known := tsHasAudio(buf[:n]); known {
-				return audio
-			}
-		}
+	if audio, known := tsFileHasAudio(path); known {
+		return audio
 	}
 	return ffprobeHasAudio(path)
+}
+
+// tsFileHasAudio answers from the head of a transport stream; known=false if it can't.
+func tsFileHasAudio(path string) (audio, known bool) {
+	if !strings.HasSuffix(path, ".ts") {
+		return false, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+	buf := make([]byte, qcamHeadBytes)
+	n, _ := io.ReadFull(f, buf)
+	return tsHasAudio(buf[:n])
 }
 
 func ffprobeHasAudio(path string) bool {
@@ -63,16 +71,40 @@ func ffprobeHasAudio(path string) bool {
 
 // listDrives merges drives whose chunks are on this computer with drives still on
 // the comma (only the latter are "device").
-func listDrives() []Drive {
-	device := listDevice()
+func listDrives() []Drive { return listDrivesPhased(nil) }
+
+// listDrivesPhased runs the comma scan and the disk scan AT THE SAME TIME — one waits on
+// WiFi, the other on the footage drive, and they used to run one after the other, so an
+// index took the sum of the two instead of the slower of them.
+//
+// onLocal, when given, receives the merged view of everything on this Mac as soon as the
+// disk side is done, before the comma has answered — so a UI can show a current list
+// within a second and only wait on the comma for the comma's own drives.
+func listDrivesPhased(onLocal func([]Drive)) []Drive {
+	devCh := make(chan []Drive, 1)
+	go func() { devCh <- listDevice() }()
+	stitchedCh := make(chan []Drive, 1)
+	go func() { stitchedCh <- listStitched() }()
+	local := listLocal()
+	stitched := <-stitchedCh
+	if onLocal != nil {
+		onLocal(mergeDrives(nil, local, stitched))
+	}
+	return mergeDrives(<-devCh, local, stitched)
+}
+
+// mergeDrives combines the three sources into one row per drive. It only reads its
+// inputs (each row is copied before it is changed), so it can build the early on-this-Mac
+// view and the final view from the same scans.
+func mergeDrives(device, local, stitched []Drive) []Drive {
 	devByRoute := map[string]Drive{}
 	for _, d := range device {
 		devByRoute[d.Route] = d
 	}
 
 	seen := map[string]bool{}
-	var out []Drive
-	for _, d := range listLocal() {
+	out := []Drive{}
+	for _, d := range local {
 		seen[d.Route] = true
 		// If the drive is still on the comma, trust the comma's recording-start stamp,
 		// camera set and segment count. They describe the whole drive, so the index
@@ -91,6 +123,8 @@ func listDrives() []Drive {
 			if d.HasAudio == nil {
 				d.HasAudio = dev.HasAudio
 			}
+			d.CameraSizesKB = dev.CameraSizesKB
+			d.DeleteSoon = dev.DeleteSoon
 		}
 		out = append(out, d)
 	}
@@ -107,7 +141,6 @@ func listDrives() []Drive {
 	for _, d := range out {
 		stampSeen[d.Stamp] = true
 	}
-	stitched := listStitched()
 	// A drive that's been stitched but is still on the comma keeps its "device" row — the
 	// comma is the authority on what the drive contains. But its videos ARE already in the
 	// output folder, and without saying so the row looks like work still to do. Mark it,
@@ -116,9 +149,16 @@ func listDrives() []Drive {
 	for _, d := range stitched {
 		doneStamps[d.Stamp] = true
 	}
+	trips := map[string]*tripSummary{}
+	for _, d := range stitched {
+		if d.Trip != nil {
+			trips[d.Stamp] = d.Trip
+		}
+	}
 	for i := range out {
 		if doneStamps[out[i].Stamp] {
 			out[i].Synced = true
+			out[i].Trip = trips[out[i].Stamp]
 		}
 	}
 	for _, d := range stitched {
@@ -133,46 +173,112 @@ func listDrives() []Drive {
 	return out
 }
 
-func listLocal() []Drive {
-	dir := chunksDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	routeSegs := map[string][]string{}
-	for _, e := range entries {
-		if !e.IsDir() {
+// rawSegment is what a scan needs to know about one folder of raw chunks. Like the drive
+// folders, those that haven't changed are remembered instead of opened (foldercheck.go).
+type rawSegment struct {
+	folderMemo
+	SizeKB int64    `json:"sizeKB"`
+	MTimes []int64  `json:"mtimes,omitempty"` // Unix times of its camera files
+	Cams   []string `json:"cams,omitempty"`   // their names
+	QCam   bool     `json:"qcam,omitempty"`   // has a qcamera.ts
+	Audio  *bool    `json:"audio,omitempty"`  // whether that has sound, once it has been read
+}
+
+type rawCache struct {
+	Version  int                   `json:"version"`
+	Segments map[string]rawSegment `json:"segments"`
+}
+
+const rawCacheName = "raw-chunks.json"
+
+func readSegment(dir string, mtime int64) (s rawSegment, quiet bool) {
+	files, err := os.ReadDir(dir)
+	s.folderMemo = folderMemo{MTime: mtime, Checked: time.Now().Unix()}
+	quiet = err == nil && settled(mtime)
+	for _, f := range files {
+		info, err := f.Info()
+		if err != nil {
+			quiet = false
 			continue
 		}
-		if m := segRe.FindStringSubmatch(e.Name()); m != nil {
-			routeSegs[m[1]] = append(routeSegs[m[1]], e.Name())
+		quiet = quiet && settled(info.ModTime().UnixNano())
+		s.SizeKB += info.Size() / 1024
+		name := f.Name()
+		if strings.HasSuffix(name, ".hevc") {
+			s.Cams = append(s.Cams, name)
+			s.MTimes = append(s.MTimes, info.ModTime().Unix())
+		}
+		if name == "qcamera.ts" {
+			s.QCam = true
 		}
 	}
+	return s, quiet
+}
+
+func listLocal() []Drive {
+	began := time.Now()
+	dir := chunksDir()
+	folders, err := folderTimes(dir)
+	if err != nil {
+		scanFolderProblem(err)
+		return nil
+	}
+	absDir, _ := filepath.Abs(dir)
+	var cache rawCache
+	readCacheJSON(rawCacheName, &cache)
+	if cache.Version != 1 || cache.Segments == nil {
+		cache = rawCache{Version: 1, Segments: map[string]rawSegment{}}
+	}
+	changed := false
+
+	type segment struct {
+		name string
+		rawSegment
+		quiet bool // may be remembered
+	}
+	var segs []segment
+	var memos []folderMemo
+	var mtimes []int64
+	routeSegs := map[string][]int{} // route -> its entries in segs
+	for _, name := range sortedKeys(folders) {
+		if m := segRe.FindStringSubmatch(name); m != nil {
+			routeSegs[m[1]] = append(routeSegs[m[1]], len(segs))
+			memo := cache.Segments[filepath.Join(absDir, name)]
+			segs = append(segs, segment{name: name, rawSegment: memo, quiet: true})
+			memos = append(memos, memo.folderMemo)
+			mtimes = append(mtimes, folders[name])
+		}
+	}
+	var open []int
+	for i, same := range unchanged(memos, mtimes) {
+		if !same {
+			open = append(open, i)
+		}
+	}
+	inParallel("chunks", len(open), func(n int) {
+		i := open[n]
+		s := &segs[i]
+		s.rawSegment, s.quiet = readSegment(filepath.Join(dir, s.name), mtimes[i])
+	})
 
 	var drives []Drive
-	for route, segs := range routeSegs {
-		sort.Slice(segs, func(i, j int) bool { return segNum(segs[i]) < segNum(segs[j]) })
+	var lastQs []int     // per drive, its last segment that has an audio track (-1: none)
+	pins := loadStamps() // once: it sits in the footage folder too
+	for route, idx := range routeSegs {
+		sort.Slice(idx, func(i, j int) bool { return segNum(segs[idx[i]].name) < segNum(segs[idx[j]].name) })
 		var mtimes []int64
 		var sizeKB int64
 		camSet := map[string]bool{}
-		lastQ := ""
-		for _, seg := range segs {
-			segPath := filepath.Join(dir, seg)
-			files, _ := os.ReadDir(segPath)
-			for _, f := range files {
-				info, err := f.Info()
-				if err != nil {
-					continue
-				}
-				sizeKB += info.Size() / 1024
-				name := f.Name()
-				if strings.HasSuffix(name, ".hevc") {
-					camSet[name] = true
-					mtimes = append(mtimes, info.ModTime().Unix())
-				}
-				if name == "qcamera.ts" {
-					lastQ = filepath.Join(segPath, name) // segs sorted asc -> last wins
-				}
+		lastQ := -1
+		for _, i := range idx {
+			s := segs[i]
+			sizeKB += s.SizeKB
+			mtimes = append(mtimes, s.MTimes...)
+			for _, c := range s.Cams {
+				camSet[c] = true
+			}
+			if s.QCam {
+				lastQ = i // sorted ascending -> last wins
 			}
 		}
 		var cams []string
@@ -182,25 +288,61 @@ func listLocal() []Drive {
 		sort.Strings(cams)
 		// Prefer the pinned stamp (recorded from the comma or at stitch time) so the
 		// listed time can't drift with local file mtimes and matches the output folder.
-		stamp := recordedStamp(route)
+		stamp := pins[route]
 		if stamp == "" {
 			stamp = route
 			if e := earliestSaneMtime(mtimes); e > 0 {
 				stamp = stampFromEpoch(e)
 			}
 		}
-		// No qcamera.ts here means the chunks were pulled without audio, not that the
-		// drive is silent — leave it unknown so the comma (or a later download) can say.
-		var audio *bool
-		if lastQ != "" {
-			a := hasAudioFile(lastQ)
-			audio = &a
-		}
 		drives = append(drives, Drive{
 			Route: route, Stamp: stamp, Cameras: cams,
-			HasAudio: audio, SizeKB: sizeKB, Segments: len(segs), Location: "local",
+			SizeKB: sizeKB, Segments: len(idx), Location: "local",
 		})
+		lastQs = append(lastQs, lastQ)
 	}
+	// No qcamera.ts here means the chunks were pulled without audio, not that the
+	// drive is silent — leave it unknown so the comma (or a later download) can say.
+	inParallel("", len(drives), func(i int) {
+		if lastQs[i] < 0 {
+			return
+		}
+		s := &segs[lastQs[i]] // each drive's own
+		if s.Audio == nil {
+			path := filepath.Join(dir, s.name, "qcamera.ts")
+			a, known := tsFileHasAudio(path)
+			if !known {
+				a = ffprobeHasAudio(path)
+				drives[i].HasAudio = &a
+				return // ffprobe may be missing, so its "no" isn't remembered
+			}
+			s.Audio = &a
+		}
+		drives[i].HasAudio = s.Audio
+	})
+
+	// Remember every segment as it is now, and forget those that are gone.
+	for _, s := range segs {
+		p := filepath.Join(absDir, s.name)
+		old, had := cache.Segments[p]
+		if s.quiet && (old.folderMemo != s.folderMemo || old.Audio != s.Audio) {
+			cache.Segments[p] = s.rawSegment
+			changed = true
+		} else if !s.quiet && had {
+			delete(cache.Segments, p)
+			changed = true
+		}
+	}
+	for p := range cache.Segments {
+		if _, there := folders[filepath.Base(p)]; filepath.Dir(p) == absDir && !there {
+			delete(cache.Segments, p)
+			changed = true
+		}
+	}
+	if changed {
+		writeCacheJSON(rawCacheName, cache)
+	}
+	scanNote("raw chunks: %d folders, %d opened, %.2fs", len(segs), len(open), time.Since(began).Seconds())
 	return drives
 }
 
@@ -259,58 +401,82 @@ func deviceAudio(c *ssh.Client) map[string]bool {
 	return res
 }
 
+// When the comma can't be listed, the reason goes to stderr as one "comma unreachable:"
+// line, so the app can show WHY (say, a key it can't use) rather than just "offline".
 func listDevice() []Drive {
 	host, port, cleanup, err := target()
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "comma unreachable: %v\n", err)
 		return nil
 	}
 	defer cleanup()
 	c, err := dial(host, port, 8*time.Second)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "comma unreachable: %v\n", err)
 		return nil
 	}
 	defer c.Close()
+	scanStep("comma", 0, 0)
 	return listDeviceWith(c)
 }
 
 func listDeviceWith(c *ssh.Client) []Drive {
-	out, _ := runCmd(c, remoteListScript)
-	audioByRoute := deviceAudio(c)
+	out, err := runCmd(c, remoteIndexScript)
+	if err != nil && strings.TrimSpace(out) == "" {
+		// Not the same as an empty comma, which answers with its free space.
+		fmt.Fprintf(os.Stderr, "comma unreachable: it stopped answering while listing its drives\n")
+		return nil
+	}
+	storage := parseStorage(out)
+	mode, lines := splitListing(out)
+	var listings []devListing
+	var fast map[string]*devRoute
+	if mode == "#FAST1" {
+		fast = parseFastListing(lines)
+		listings = fastListings(fast)
+	} else {
+		listings = parseLegacyListing(lines)
+	}
+	audioByRoute := resolveDeviceAudio(c, listings, fast)
 
 	var drives []Drive
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		f := strings.Split(line, "|")
-		if len(f) < 5 {
-			continue
-		}
-		route := f[0]
-		stamp := route
-		if mt, err := strconv.ParseInt(f[1], 10, 64); err == nil && mt > 0 {
-			stamp = stampFromEpoch(mt)
+	for _, l := range listings {
+		stamp := l.route
+		if l.mt > 0 {
+			stamp = stampFromEpoch(l.mt)
 			// Pin the device's authoritative stamp, repairing an earlier pin that was
 			// poisoned by a pre-clock-sync first segment.
-			pinDeviceStamp(route, stamp)
+			pinDeviceStamp(l.route, stamp)
 		}
 		var cams []string
-		for _, cam := range strings.Split(f[2], ",") {
-			if cam != "" {
-				cams = append(cams, labelFor(cam))
-			}
+		for _, cam := range l.cams {
+			cams = append(cams, labelFor(cam))
 		}
-		sizeKB, _ := strconv.ParseInt(f[4], 10, 64)
-		segs, _ := strconv.Atoi(f[3])
 		var audio *bool
-		if a, ok := audioByRoute[route]; ok {
+		if a, ok := audioByRoute[l.route]; ok {
 			audio = &a
 		}
 		drives = append(drives, Drive{
-			Route: route, Stamp: stamp, Cameras: cams,
-			HasAudio: audio, SizeKB: sizeKB, Segments: segs, Location: "device",
+			Route: l.route, Stamp: stamp, Cameras: cams,
+			HasAudio: audio, SizeKB: l.kb, Segments: l.cnt, Location: "device", CameraSizesKB: l.camKB,
+			newest: l.newest,
 		})
 	}
+	usePinnedStamps(drives, loadStamps())
+	markDeleteSoon(storage, listings, drives)
+	lastStorage = storage
 	return drives
+}
+
+// usePinnedStamps shows each device drive under the stamp pinned for it, which is what its
+// output folder is named. The comma's own time can differ a little from the pin (its
+// clock settles after boot), and the pin is deliberately kept then — but the row used the
+// comma's time anyway, so a drive already stitched never matched its folder: it showed as
+// not synced, and Download All offered it again.
+func usePinnedStamps(drives []Drive, pins map[string]string) {
+	for i := range drives {
+		if p := pins[drives[i].Route]; p != "" {
+			drives[i].Stamp = p
+		}
+	}
 }

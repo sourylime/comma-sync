@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Comma Sync Beta",
+  "identifier": "ai.comma.sync.gui.beta",
+  "mainBinaryName": "comma-sync-beta-gui",
+  "app": {
+    "windows": [
+      {
+        "title": "Comma Sync Beta",
+        "width": 960,
+        "height": 640,
+        "minWidth": 640,
+        "minHeight": 580,
+        "resizable": true
+      }
+    ]
+  }
+}

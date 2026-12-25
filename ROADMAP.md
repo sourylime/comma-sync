@@ -31,8 +31,9 @@ for anyone who still wants it.
 | **Linux & Windows app** (Tauri on the core) | ✅ Done |
 | **CI** (GitHub Actions: core + macOS + Tauri, all platforms) | ✅ Done |
 | **SHA-256 checksums + built-in update check** | ✅ Done |
+| **One-click updates** (opt-in, all platforms) | ✅ Done |
 | Legacy `comma-sync.sh` CLI (macOS/Linux) | ✅ Done (retired) |
-| Signed + notarized macOS app | 🔜 Pending an Apple Developer account decision |
+| Signed + notarized macOS app | 🔜 Built into the release workflow; needs an Apple Developer certificate (see `release.yml`) |
 | **GitHub Pages** site | 🔜 Planned |
 
 ## Phases
@@ -65,11 +66,12 @@ platform's artifact to each GitHub Release.
 - **Signed + notarized macOS app** so it opens with no Gatekeeper warning — *pending
   a decision on an Apple Developer account* (signing embeds the developer's name or
   org into the app; weigh this against the project's anonymity before enabling).
-- **Built-in update check** — on launch the app checks GitHub Releases for a newer
-  version and offers to update. **On by default**, with a setting to turn it off, so
+- **Built-in update check** ✅ — on launch the app checks GitHub Releases for a newer
+  version and says so. **On by default**, with a setting to turn it off, so
   casual users don't get stuck on an old build. Only fetches the public Releases feed;
-  no telemetry, no personal data sent. (macOS: a lightweight Releases-API check, or
-  Sparkle once the app is signed; Tauri GUI: the built-in `tauri-plugin-updater`.)
+  no telemetry, no personal data sent.
+- **One-click updates** ✅ — opt-in: the engine downloads the release for your system, checks
+  it against the published checksums, puts it in place and reopens the app.
 
 ## How CI helps contributors
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"runtime"
 )
 
 // The microphone gap is read from qcamera.ts's packet timestamps. Those timestamps only
@@ -18,11 +19,22 @@ import (
 // matches at ~0.99 correlation, and it costs one cheap decode of each.
 
 // motionOf builds a per-frame motion series for a video. rawHEVC forces an input frame
-// rate, which a bare .hevc chunk needs because it carries no timing of its own.
+// rate, which a bare .hevc chunk needs because it carries no container timing. It is -r,
+// not -framerate: -framerate only holds when the stream declares its own timing, and
+// otherwise every timestamp after the 50th frame advances by one microsecond.
+//
+// A raw chunk is full resolution, and decoding a minute of it in software took ~9 s —
+// longer still with the other segments' audio being decoded at the same time — which is
+// what held the render at the end of "audio track". On macOS it is decoded on the media
+// engine instead: byte-identical frames (checked on real chunks), half the time when
+// several run at once, and almost no CPU. ffmpeg falls back to software by itself.
 func motionOf(path string, rawHEVC bool) []float64 {
 	args := []string{"-v", "error"}
 	if rawHEVC {
-		args = append(args, "-framerate", fps())
+		if runtime.GOOS == "darwin" {
+			args = append(args, "-hwaccel", "videotoolbox")
+		}
+		args = append(args, "-r", fps())
 	}
 	args = append(args, "-i", path, "-an",
 		"-vf", fmt.Sprintf("fps=%d,scale=64:40,format=gray", lagSampleFPS),

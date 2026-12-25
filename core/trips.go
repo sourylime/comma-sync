@@ -1,0 +1,399 @@
+package main
+
+import (
+	"bytes"
+	"compress/bzip2"
+	"encoding/binary"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Trip tracks: a GPX file of where each drive went, from the GPS fixes in the comma's
+// qlogs (small per-segment logs — tens of KB to a few hundred KB a minute), and a map of it
+// to look at (tripmap.go).
+//
+// WITH_TRIPS=1 downloads each segment's qlog with the cameras and writes
+// <stamp>__track.gpx next to the drive's videos when it is stitched. The track is
+// best-effort: a drive with no GPS fix, or a qlog that can't be read, simply has no track,
+// and never fails or holds up the drive.
+//
+// Reading the logs without openpilot's schema. They are Cap'n Proto messages, one Event
+// each, whose active member is the struct the first pointer leads to. GPS fixes are
+// GpsLocationData structs, recognised by their layout (Cap'n Proto places fields by fixed
+// rules, so their positions don't change between openpilot versions):
+//
+//	bytes 4  speed (Float32, m/s)          bytes 8  latitude (Float64)
+//	bytes 16 longitude (Float64)           bytes 24 altitude (Float64, m)
+//	bytes 36 horizontal accuracy (Float32) bytes 40 Unix time (Int64, ms)
+//
+// and plausibility (coordinates in range and off "null island", a time in 2014–2100, a
+// sane speed and accuracy). Both GPS services the comma logs carry the same fixes; repeats
+// within half a second are dropped, as are jumps no car could make.
+
+func withTrips() bool { return os.Getenv("WITH_TRIPS") == "1" }
+
+// isQlog names the comma's per-segment qlog in any of its compressions.
+func isQlog(name string) bool {
+	return name == "qlog" || name == "qlog.bz2" || name == "qlog.zst"
+}
+
+// tripSummary is what the apps show for a drive's GPS track.
+type tripSummary struct {
+	Points     int        `json:"points"`
+	DistanceKm float64    `json:"distanceKm"`
+	Start      [2]float64 `json:"start"` // lat, lon
+	End        [2]float64 `json:"end"`
+	File       string     `json:"file"` // the .gpx, relative to the drive's output folder
+}
+
+type gpsPoint struct {
+	lat, lon, alt float64
+	t             int64 // unix ms
+}
+
+// qlogBytes returns a segment qlog's decompressed bytes.
+func qlogBytes(path string) ([]byte, error) {
+	switch {
+	case strings.HasSuffix(path, ".bz2"):
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return io.ReadAll(bzip2.NewReader(f))
+	case strings.HasSuffix(path, ".zst"):
+		z := zstdPath()
+		if z == "" {
+			return nil, errNoZstd
+		}
+		return exec.Command(z, "-dcq", "--", path).Output()
+	default:
+		return os.ReadFile(path)
+	}
+}
+
+var errNoZstd = fmt.Errorf("reading this comma's logs needs zstd, which isn't installed")
+
+func zstdPath() string {
+	if p, err := exec.LookPath("zstd"); err == nil {
+		return p
+	}
+	for _, p := range []string{"/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// gpsFromLog walks a stream of Cap'n Proto messages and returns the GPS fixes in it.
+func gpsFromLog(b []byte) []gpsPoint {
+	var pts []gpsPoint
+	for len(b) >= 8 {
+		nseg := int(binary.LittleEndian.Uint32(b)) + 1
+		if nseg <= 0 || nseg > 512 {
+			break
+		}
+		hdr := 4 + 4*nseg
+		if hdr%8 != 0 {
+			hdr += 4
+		}
+		if len(b) < hdr {
+			break
+		}
+		total := hdr
+		var seg0 int
+		for i := 0; i < nseg; i++ {
+			w := int(binary.LittleEndian.Uint32(b[4+4*i:]))
+			if i == 0 {
+				seg0 = w * 8
+			}
+			total += w * 8
+		}
+		if total > len(b) || seg0 < 8 {
+			break
+		}
+		if p, ok := gpsFromEvent(b[hdr : hdr+seg0]); ok {
+			pts = append(pts, p)
+		}
+		b = b[total:]
+	}
+	return pts
+}
+
+// structAt follows the struct pointer in word w of seg; ok=false for anything else.
+func structAt(seg []byte, w int) (start, dataWords, ptrWords int, ok bool) {
+	if (w+1)*8 > len(seg) {
+		return 0, 0, 0, false
+	}
+	v := binary.LittleEndian.Uint64(seg[w*8:])
+	if v&3 != 0 || v == 0 {
+		return 0, 0, 0, false
+	}
+	off := int(int32(uint32(v)) >> 2)
+	dataWords = int(uint16(v >> 32))
+	ptrWords = int(uint16(v >> 48))
+	start = w + 1 + off
+	if start < 0 || (start+dataWords+ptrWords)*8 > len(seg) {
+		return 0, 0, 0, false
+	}
+	return start, dataWords, ptrWords, true
+}
+
+func gpsFromEvent(seg []byte) (gpsPoint, bool) {
+	ev, dw, pw, ok := structAt(seg, 0)
+	if !ok || pw == 0 {
+		return gpsPoint{}, false
+	}
+	// The event's active member: its first pointer.
+	st, sdw, _, ok := structAt(seg, ev+dw)
+	if !ok || sdw < 6 {
+		return gpsPoint{}, false
+	}
+	d := seg[st*8 : (st+sdw)*8]
+	f32 := func(o int) float64 { return float64(math.Float32frombits(binary.LittleEndian.Uint32(d[o:]))) }
+	f64 := func(o int) float64 { return math.Float64frombits(binary.LittleEndian.Uint64(d[o:])) }
+	p := gpsPoint{lat: f64(8), lon: f64(16), alt: f64(24), t: int64(binary.LittleEndian.Uint64(d[40:]))}
+	speed, acc := f32(4), f32(36)
+	switch {
+	case math.IsNaN(p.lat) || math.IsNaN(p.lon) || p.lat < -90 || p.lat > 90 || p.lon < -180 || p.lon > 180:
+		return gpsPoint{}, false
+	case math.Abs(p.lat) < 1e-4 && math.Abs(p.lon) < 1e-4:
+		return gpsPoint{}, false // no fix yet ("null island")
+	case p.t < 1_400_000_000_000 || p.t > 4_100_000_000_000:
+		return gpsPoint{}, false
+	case math.IsNaN(speed) || speed < 0 || speed > 150, math.IsNaN(acc) || acc < 0 || acc > 1000:
+		return gpsPoint{}, false
+	}
+	if math.IsNaN(p.alt) || math.Abs(p.alt) > 20000 {
+		p.alt = 0
+	}
+	return p, true
+}
+
+// cleanTrack sorts fixes by time, drops repeats and impossible jumps.
+func cleanTrack(pts []gpsPoint) []gpsPoint {
+	sort.SliceStable(pts, func(i, j int) bool { return pts[i].t < pts[j].t })
+	var out []gpsPoint
+	for _, p := range pts {
+		if n := len(out); n > 0 {
+			last := out[n-1]
+			dt := float64(p.t-last.t) / 1000
+			if dt < 0.5 {
+				continue
+			}
+			if km := haversineKm(last, p); km/dt*3600 > 400 { // faster than 400 km/h: a bad fix
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func haversineKm(a, b gpsPoint) float64 {
+	const r = 6371.0
+	rad := math.Pi / 180
+	dLat := (b.lat - a.lat) * rad
+	dLon := (b.lon - a.lon) * rad
+	h := math.Sin(dLat/2)*math.Sin(dLat/2) + math.Cos(a.lat*rad)*math.Cos(b.lat*rad)*math.Sin(dLon/2)*math.Sin(dLon/2)
+	return 2 * r * math.Asin(math.Min(1, math.Sqrt(h)))
+}
+
+func summarize(pts []gpsPoint, file string) *tripSummary {
+	if len(pts) == 0 {
+		return nil
+	}
+	s := &tripSummary{Points: len(pts), File: file,
+		Start: [2]float64{pts[0].lat, pts[0].lon}, End: [2]float64{pts[len(pts)-1].lat, pts[len(pts)-1].lon}}
+	for i := 1; i < len(pts); i++ {
+		s.DistanceKm += haversineKm(pts[i-1], pts[i])
+	}
+	s.DistanceKm = math.Round(s.DistanceKm*100) / 100
+	return s
+}
+
+func tripPath(outdir, stamp string) string {
+	return filepath.Join(outdir, stamp+"__track.gpx")
+}
+
+var zstdNoteOnce sync.Once
+
+// makeTrip writes the drive's track and its map, when trips are on. Never fails the drive.
+func makeTrip(segs []string, outdir, stamp string) {
+	if !withTrips() {
+		return
+	}
+	makeTrack(segs, outdir, stamp)
+	if fileExists(tripPath(outdir, stamp)) {
+		if err := makeTripMap(outdir, stamp); err != nil {
+			logf("      trip map couldn't be made: %v", err)
+		}
+	}
+}
+
+// makeTrack writes the drive's GPX track from its segments' qlogs, when it isn't already
+// there and newer than the logs.
+func makeTrack(segs []string, outdir, stamp string) {
+	out := tripPath(outdir, stamp)
+	var logs []string
+	for _, s := range segs {
+		for _, n := range []string{"qlog.zst", "qlog.bz2", "qlog"} {
+			if p := filepath.Join(chunksDir(), s, n); fileExists(p) {
+				logs = append(logs, p)
+				break
+			}
+		}
+	}
+	if len(logs) == 0 || outputFresh(out, logs) {
+		return
+	}
+	var pts []gpsPoint
+	for _, l := range logs {
+		b, err := qlogBytes(l)
+		if err == errNoZstd {
+			zstdNoteOnce.Do(func() { logf("      GPS track skipped: %v", err) })
+			return
+		}
+		if err != nil {
+			continue
+		}
+		pts = append(pts, gpsFromLog(b)...)
+	}
+	pts = cleanTrack(pts)
+	if len(pts) < 2 {
+		logf("      GPS track: no GPS fix in this drive's logs")
+		return
+	}
+	if err := writeGPX(out, stamp, pts); err != nil {
+		logf("      GPS track couldn't be written: %v", err)
+		return
+	}
+	s := summarize(pts, filepath.Base(out))
+	logf("      GPS track: %s (%.1f km, %d points)", filepath.Base(out), s.DistanceKm, s.Points)
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func writeGPX(out, name string, pts []gpsPoint) error {
+	var b bytes.Buffer
+	b.WriteString(xml.Header)
+	b.WriteString(`<gpx version="1.1" creator="Comma Sync" xmlns="http://www.topografix.com/GPX/1/1">` + "\n")
+	fmt.Fprintf(&b, "<trk><name>%s</name><trkseg>\n", xmlEscape(name))
+	for _, p := range pts {
+		fmt.Fprintf(&b, `<trkpt lat="%.7f" lon="%.7f"><ele>%.1f</ele><time>%s</time></trkpt>`+"\n",
+			p.lat, p.lon, p.alt, time.UnixMilli(p.t).UTC().Format(time.RFC3339Nano))
+	}
+	b.WriteString("</trkseg></trk>\n</gpx>\n")
+	part := out + ".part"
+	if err := os.WriteFile(part, b.Bytes(), 0o644); err != nil {
+		os.Remove(part)
+		return err
+	}
+	return os.Rename(part, out)
+}
+
+func xmlEscape(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+// readTrip summarises an existing GPX track (for the index).
+func readTrip(path string) *tripSummary { return summarize(readTrack(path), filepath.Base(path)) }
+
+// readTrack reads the points of a GPX track this app wrote.
+func readTrack(path string) []gpsPoint {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var g struct {
+		Pts []struct {
+			Lat  float64   `xml:"lat,attr"`
+			Lon  float64   `xml:"lon,attr"`
+			Time time.Time `xml:"time"`
+		} `xml:"trk>trkseg>trkpt"`
+	}
+	if xml.NewDecoder(f).Decode(&g) != nil {
+		return nil
+	}
+	pts := make([]gpsPoint, len(g.Pts))
+	for i, p := range g.Pts {
+		pts[i] = gpsPoint{lat: p.Lat, lon: p.Lon}
+		if !p.Time.IsZero() {
+			pts[i].t = p.Time.UnixMilli()
+		}
+	}
+	return pts
+}
+
+// Trip summaries are remembered by file size and time, like the video facts, so an index
+// reads each track once.
+const tripCacheName = "trips.json"
+
+type tripCacheEntry struct {
+	Size  int64        `json:"size"`
+	MTime int64        `json:"mtime"`
+	Trip  *tripSummary `json:"trip"`
+}
+
+// tripsFor reads the summaries of every drive folder's track in one pass over the cache. A
+// track in a folder that hasn't changed (unmoved) is taken from the cache as it is.
+func tripsFor(root string, stamps []string, unmoved map[string]bool) map[string]*tripSummary {
+	out := map[string]*tripSummary{}
+	cache := map[string]tripCacheEntry{}
+	readCacheJSON(tripCacheName, &cache)
+	changed := false
+	var look []string
+	for _, st := range stamps {
+		e, ok := cache[tripPath(filepath.Join(root, st), st)]
+		if !ok || !unmoved[st] {
+			look = append(look, st)
+		} else if e.Trip != nil {
+			out[st] = e.Trip
+		}
+	}
+	var mu sync.Mutex
+	inParallel("trips", len(look), func(i int) {
+		st := look[i]
+		p := tripPath(filepath.Join(root, st), st)
+		fi, err := os.Stat(p)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		e, ok := cache[p]
+		mu.Unlock()
+		fresh := ok && e.Size == fi.Size() && e.MTime == fi.ModTime().UnixNano()
+		if !fresh {
+			e = tripCacheEntry{Size: fi.Size(), MTime: fi.ModTime().UnixNano(), Trip: readTrip(p)}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !fresh {
+			cache[p] = e
+			changed = true
+		}
+		if e.Trip != nil {
+			out[st] = e.Trip
+		}
+	})
+	if changed {
+		writeCacheJSON(tripCacheName, cache)
+	}
+	return out
+}

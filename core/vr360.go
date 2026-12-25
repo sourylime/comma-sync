@@ -1,97 +1,214 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
-	"runtime"
+	"strings"
 )
 
-// equirect360Video composites the three cameras into one 4096x2048 equirectangular
-// (360°) MP4 for viewing in a VR headset: the wide camera fills the front hemisphere,
-// the driver camera wraps the rear, and the sharp road camera is overlaid dead-on in
-// the center of the front so the only visible seam is the quality difference. The road
-// placement (472px @ 1788,784 in the 4096-wide canvas) is calibrated to the comma 3X's
-// wide/road cameras so trees and cars line up across the boundary.
+// vrView is one way to make the 360/180 video: which cameras are in it, and where.
+type vrView struct {
+	id    string   // VR_VIEW
+	what  string   // for people, with the view
+	name  string   // for people, in progress and errors
+	label string   // the file is <stamp>__<label>.mp4; players look for "_180" at the end
+	cams  []string // what it's made from; all of them are needed
+}
+
+// The first one is the default.
+var vrViews = []vrView{
+	{"360", "360° (all three cameras)", "360 video", "vr360", []string{"wide", "driver", "road"}},
+	{"driver", "180° (driver)", "180 video", "driver_180", []string{"driver"}},
+	{"wide", "180° (wide)", "180 video", "wide_180", []string{"wide"}},
+	{"wide-road", "180° (road over wide)", "180 video", "wide_road_180", []string{"wide", "road"}},
+}
+
+func vrViewFor(id string) vrView {
+	for _, v := range vrViews {
+		if v.id == id {
+			return v
+		}
+	}
+	return vrViews[0]
+}
+
+// vrQuality is how large the picture is and how much room it gets. The front half is a
+// square of front x front pixels, which is the whole of a 180 video and half of a 360 one.
 //
-// Like the other outputs: hardware-decodes on macOS, writes atomically to a ".part"
-// file it only renames once ffprobe confirms it's playable, and skips if it already
-// exists. Needs all three cameras; a 2-camera drive is skipped.
-func equirect360Video(outdir, stamp, suffix string) {
-	wide := filepath.Join(outdir, stamp+"__wide"+suffix+".mp4")
-	driver := filepath.Join(outdir, stamp+"__driver"+suffix+".mp4")
-	road := filepath.Join(outdir, stamp+"__road"+suffix+".mp4")
-	if !mp4OK(wide) || !mp4OK(driver) || !mp4OK(road) {
-		logf("      360: needs road + wide + driver — skipped for %s", stamp)
-		return
+// The sizes come from what headsets can play and what the cameras see (1928x1208). Meta's
+// limits are about 8192x4096 for 360 and 5760x5760 for a flat 180, in H.265. The road camera
+// only covers the middle quarter, so it is the one that gains from a larger picture: it gets
+// 472 pixels across with a front of 2048, 943 with 4096 and 1326 with 5760.
+type vrQuality struct {
+	id    string // VR_QUALITY
+	front int
+	hevc  bool // H.264 can't hold more than about 9 million pixels, and nothing plays that much of it
+	mbit  int  // for a 360 video; see vrView.mbit
+}
+
+// The first one is the default.
+var vrQualities = []vrQuality{
+	{"best", 4096, true, 100},
+	{"high", 2880, true, 50},
+	{"standard", 2048, false, 30}, // what 1.3.0 made
+	{"low", 1440, false, 12},
+}
+
+func vrQualityFor(id string) vrQuality {
+	for _, q := range vrQualities {
+		if q.id == id {
+			return q
+		}
+	}
+	return vrQualities[0]
+}
+
+// size is the picture's, in pixels. The best 180 video with the road camera on top is larger
+// than the others: the road picture is the one that still gains from it.
+func (v vrView) size(q vrQuality) (w, h int) {
+	switch {
+	case v.id == "360":
+		return 2 * q.front, q.front
+	case v.id == "wide-road" && q.id == "best":
+		return 5760, 5760
+	}
+	return q.front, q.front
+}
+
+// mbit is the bitrate to aim for, in Mbit/s. The wide camera, already shown at its full size,
+// gains more from this than from a larger picture.
+func (v vrView) mbit(q vrQuality) int {
+	switch v.id {
+	case "360":
+		return q.mbit
+	case "wide-road":
+		return q.mbit * 8 / 10
+	}
+	return q.mbit * 6 / 10
+}
+
+// render makes the video for a VR headset, in the equirectangular projection.
+//
+// 360: a picture of everything around, twice as wide as it is high. The wide camera fills the front half, the
+// driver camera wraps the rear, and the sharp road camera is laid over the center of the
+// front, lined up from that drive's own footage so trees and cars match across the edge.
+//
+// 180: only the front half, square, with the driver camera, the wide one, or the wide one
+// with the road camera over its center. A camera covers it just as it does its half of the
+// 360 video.
+//
+// Like the other outputs: hardware-decodes on macOS, writes atomically to a ".part" file it
+// only renames once ffprobe confirms it's playable, and skips if it already exists, unless a
+// better quality is asked for now. A drive without the cameras it needs is skipped. Each
+// view has its own file, so choosing another one adds a video and leaves the earlier one alone.
+func (v vrView) render(ctx context.Context, q vrQuality, outdir, stamp, suffix string, pg *progressGroup) error {
+	at := func(cam string) string { return filepath.Join(outdir, stamp+"__"+cam+suffix+".mp4") }
+	var inputs []string
+	for _, c := range v.cams {
+		if !mp4OK(at(c)) {
+			logf("      %s: needs %s — skipped for %s", v.what, strings.Join(v.cams, " + "), stamp)
+			return nil
+		}
+		inputs = append(inputs, at(c))
 	}
 
-	out := filepath.Join(outdir, stamp+"__vr360"+suffix+".mp4")
-	if mp4OK(out) && outputFresh(out, []string{wide, driver, road}) {
-		logf("      360 already rendered — skipped re-encode: %s", filepath.Base(out))
-		return
+	w, h := v.size(q)
+	if q.hevc && hevcEncoder(w, h) == nil {
+		q = vrQualityFor("standard")
+		logf("      %s: nothing here can encode %dx%d H.265, so it's made in standard quality", v.what, w, h)
+		w, h = v.size(q)
+	}
+	out := at(v.label)
+	if mp4OK(out) && outputFresh(out, inputs) {
+		if videoHeight(out) >= h {
+			logf("      %s already rendered — skipped re-encode: %s", v.what, filepath.Base(out))
+			return nil
+		}
+		logf("      %s: making it again, in %s quality", v.what, q.id)
 	}
 	part := out + ".part"
 	os.Remove(part)
 
-	// The road overlay's placement is calibrated per drive in native wide space, then
-	// converted into the stretched 2048x2048 front-hemisphere space (where the road
-	// region is square because the wide is stretched non-uniformly).
-	a := calibrateRoadOverlay(wide, road)
-	rs := even(2048 * a.scale)
-	rx := 1024 + int(a.x*2048/1928+0.5)
-	ry := int(a.y*2048/1208 + 0.5)
 	// The audio travels with the ROAD camera (qcamera.ts is the road view), so the road
-	// is the reference and the other two move onto its timeline. Shifting the road
-	// instead would leave the sound trailing the picture.
-	wideShift, drvShift := "", ""
-	if lag := camLagSecs(road, wide, "road", "wide"); lag != 0 {
-		wideShift = fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
+	// is the reference and the others move onto its timeline. Shifting the road instead
+	// would leave the sound trailing the picture.
+	maxShift := 0.0 // the largest time shift applied, for the output check
+	shift := func(cam string) string {
+		if !mp4OK(at("road")) {
+			return ""
+		}
+		lag := camLagSecs(at("road"), at(cam), "road", cam)
+		if lag == 0 {
+			return ""
+		}
+		maxShift = math.Max(maxShift, math.Abs(lag))
+		return fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
 	}
-	if lag := camLagSecs(road, driver, "road", "driver"); lag != 0 {
-		drvShift = fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
+	// The road overlay for a front half of n x n pixels. Its place is measured per drive in
+	// native wide space; the road region is square here because the wide is stretched
+	// non-uniformly.
+	road := func(n int) (size, x, y int) {
+		a := calibrateRoadOverlay(at("wide"), at("road"))
+		f := float64(n)
+		return even(f * a.scale), int(a.x*f/1928 + 0.5), int(a.y*f/1208 + 0.5)
 	}
-	fc := "color=c=black:s=4096x2048:r=" + fps() + "[bg];" +
-		"[0:v]" + wideShift + "scale=2048:2048[front];" + // wide -> front hemisphere
-		"[1:v]" + drvShift + "scale=2048:2048,split[dv1][dv2];" + // driver -> rear (split so it wraps the seam)
-		"[dv1]crop=1024:2048:0:0[rearL];" +
-		"[dv2]crop=1024:2048:1024:0[rearR];" +
-		fmt.Sprintf("[2:v]scale=%d:%d[roadhi];", rs, rs) + // road -> sharp center overlay
-		"[bg][front]overlay=1024:0[b1];" +
-		"[b1][rearL]overlay=3072:0[b2];" +
-		"[b2][rearR]overlay=0:0[b3];" +
-		fmt.Sprintf("[b3][roadhi]overlay=%d:%d:shortest=1[v]", rx, ry)
+
+	// Lanczos where a picture gets smaller, to keep what detail there is room for.
+	over := func(under, cam string, n, left int) string {
+		rs, rx, ry := road(n)
+		return fmt.Sprintf("[%s:v]scale=%d:%d:flags=lanczos[road];[%s][road]overlay=%d:%d:shortest=1,setsar=1[v]",
+			cam, rs, rs, under, left+rx, ry)
+	}
+	var fc string
+	switch v.id {
+	case "360":
+		wideShift, drvShift := shift("wide"), shift("driver")
+		// The driver camera looks backward, so its middle is where the picture's two ends meet.
+		fc = fmt.Sprintf("[0:v]%[1]sscale=%[3]d:%[3]d,setsar=1[front];"+
+			"[1:v]%[2]sscale=%[3]d:%[3]d,setsar=1,split[d1][d2];"+
+			"[d1]crop=%[4]d:%[3]d:0:0[right];[d2]crop=%[4]d:%[3]d:%[4]d:0[left];"+
+			"[left][front][right]hstack=inputs=3[all];", wideShift, drvShift, h, h/2) +
+			over("all", "2", h, h/2)
+	case "wide-road":
+		fc = fmt.Sprintf("[0:v]%sscale=%d:%d[front];", shift("wide"), w, h) + over("front", "1", h, 0)
+	default:
+		fc = fmt.Sprintf("[0:v]%sscale=%d:%d,setsar=1[v]", shift(v.cams[0]), w, h)
+	}
 
 	args := []string{"-y", "-loglevel", "error"}
-	for _, p := range []string{wide, driver, road} {
-		if runtime.GOOS == "darwin" {
-			args = append(args, "-hwaccel", "videotoolbox")
-		}
+	for _, p := range inputs {
+		args = append(args, inputHWArgs(p)...)
 		args = append(args, "-i", p)
 	}
-	args = append(args, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?")
-	if runtime.GOOS == "darwin" {
-		args = append(args, "-c:v", "h264_videotoolbox", "-b:v", "30M")
-	} else {
-		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p")
+	encode, bitrate := videoEncodeArgs, fmt.Sprintf("%dM", v.mbit(q))
+	if q.hevc {
+		encode = hevcEncoder(w, h)
 	}
-	// No +faststart on purpose: we keep moov at the END of the file so inject360 can
+	pre, encFC, vLabel, encArgs := encode(fc, bitrate, "20")
+	args = append(pre, args...)
+	args = append(args, "-filter_complex", encFC, "-map", vLabel, "-map", "0:a?")
+	args = append(args, encArgs...)
+	// No +faststart on purpose: we keep moov at the END of the file so addSpherical can
 	// grow it without shifting mdat (which would invalidate the sample chunk offsets).
 	args = append(args, "-c:a", "copy", "-f", "mp4", part)
 
-	if err := runFFmpegProgress(args, mp4Duration(wide), 0, "360 video"); err != nil || !mp4OK(part) {
-		os.Remove(part)
-		emit(ProgressEvent{Type: "error", Message: "360 video failed for " + stamp})
-		return
+	err := runFFmpegProgress(ctx, args, mp4Duration(inputs[0]), 0, v.name, pg)
+	if err := extraRenderOK(err, part, inputs, maxShift); err != nil {
+		return extraFailed(ctx, v.name, out, stamp, err)
 	}
-	if err := inject360(part); err != nil {
-		// The composite is still a valid equirectangular video; it just won't be
-		// auto-detected as 360 (the viewer can set the projection manually).
-		logf("      360: metadata injection skipped (%v) — set projection to equirectangular in your viewer", err)
+	if err := addSpherical(part, v.id != "360"); err != nil {
+		// The picture is still right; players just can't tell by themselves what it is.
+		logf("      %s: metadata injection skipped (%v) — set the projection to equirectangular in your viewer", v.what, err)
 	}
-	os.Rename(part, out)
-	logf("      360 (equirectangular, headset-ready): %s", filepath.Base(out))
+	if err := os.Rename(part, out); err != nil {
+		return extraFailed(ctx, v.name, out, stamp, err)
+	}
+	logf("      %s, %dx%d, headset-ready: %s", v.what, w, h, filepath.Base(out))
+	return nil
 }
 
 // sphericalXML is the Google Spherical Video V1 payload (equirectangular, mono) that
@@ -176,9 +293,44 @@ func setBoxSize(b []byte, boxStart, hdr, newSize int) {
 	}
 }
 
-// inject360 writes the Spherical V1 metadata into an MP4's video track. It requires the
-// file to have moov at the END (no faststart) so growing moov never shifts mdat.
-func inject360(path string) error {
+// mp4Box makes a box from its type and contents.
+func mp4Box(typ string, parts ...[]byte) []byte {
+	b := append(make([]byte, 4), typ...)
+	for _, p := range parts {
+		b = append(b, p...)
+	}
+	binary.BigEndian.PutUint32(b, uint32(len(b)))
+	return b
+}
+
+// spherical360Box says that the picture is all of the sphere, in the older (V1) form that
+// every player knows. It goes at the end of the video track.
+func spherical360Box() []byte { return mp4Box("uuid", sphericalUUID, []byte(sphericalXML)) }
+
+// spherical180Boxes say that the picture is only the front half of the sphere: a quarter of
+// the full width is missing on either side. That takes the newer (V2) form, in the video's
+// sample description. There is no V1 box next to it, because a player that reads only V1
+// tends to ignore the missing part and would stretch the picture all the way around; without
+// it such a player goes by the "_180" in the file name.
+// https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md
+func spherical180Boxes() []byte {
+	version := make([]byte, 4) // and flags: none
+	quarter := []byte{0x40, 0, 0, 0}
+	none := make([]byte, 4)
+	return append(
+		mp4Box("st3d", version, []byte{0}), // one picture for both eyes
+		mp4Box("sv3d",
+			mp4Box("svhd", version, []byte("Comma Sync\x00")),
+			mp4Box("proj",
+				mp4Box("prhd", version, none, none, none),                  // looking straight ahead
+				mp4Box("equi", version, none, none, quarter, quarter)))..., // top, bottom, left, right
+	)
+}
+
+// addSpherical writes into an MP4 what headsets and YouTube need to know to show it as a
+// 360 or 180 video. It requires the file to have moov at the END (no faststart) so growing
+// moov never shifts mdat.
+func addSpherical(path string, half bool) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -225,52 +377,77 @@ func inject360(path string) error {
 	if _, err := f.ReadAt(tail, int64(moovOff)); err != nil {
 		return err
 	}
-	moovTyp, moovSize, moovHdr, ok := boxHeader(tail, 0)
-	if !ok || moovTyp != "moov" {
-		return fmt.Errorf("moov parse failed")
+	tail, err = insertSpherical(tail, half)
+	if err != nil {
+		return err
 	}
+	if _, err := f.WriteAt(tail, int64(moovOff)); err != nil {
+		return err
+	}
+	return f.Truncate(int64(moovOff + len(tail)))
+}
 
-	// Find the video trak within moov.
-	trakStart, trakSize, trakHdr := -1, 0, 0
-	off := moovHdr
-	for off < moovSize {
-		t, s, h, k := boxHeader(tail, off)
-		if !k {
+type boxAt struct{ start, size, hdr int }
+
+// insertSpherical returns b, which starts with moov, with the right box added to its video
+// track and every box around that one made larger to match.
+func insertSpherical(b []byte, half bool) ([]byte, error) {
+	typ, size, hdr, ok := boxHeader(b, 0)
+	if !ok || typ != "moov" {
+		return nil, fmt.Errorf("moov parse failed")
+	}
+	around := []boxAt{{0, size, hdr}} // the boxes the new one goes into, outermost first
+	for off := hdr; off < size; {
+		t, s, h, ok := boxHeader(b, off)
+		if !ok {
 			break
 		}
-		if t == "trak" && isVideoTrak(tail, off, s, h) {
-			trakStart, trakSize, trakHdr = off, s, h
+		if t == "trak" && isVideoTrak(b, off, s, h) {
+			around = append(around, boxAt{off, s, h})
 			break
 		}
 		off += s
 	}
-	if trakStart < 0 {
-		return fmt.Errorf("video trak not found")
+	if len(around) == 1 {
+		return nil, fmt.Errorf("video trak not found")
 	}
 
-	// Build the spherical uuid box and insert it at the end of the video trak.
-	box := make([]byte, 0, 8+16+len(sphericalXML))
-	boxLen := 8 + 16 + len(sphericalXML)
-	var sz [4]byte
-	binary.BigEndian.PutUint32(sz[:], uint32(boxLen))
-	box = append(box, sz[:]...)
-	box = append(box, []byte("uuid")...)
-	box = append(box, sphericalUUID...)
-	box = append(box, []byte(sphericalXML)...)
-
-	insertAt := trakStart + trakSize
-	newTail := make([]byte, 0, len(tail)+boxLen)
-	newTail = append(newTail, tail[:insertAt]...)
-	newTail = append(newTail, box...)
-	newTail = append(newTail, tail[insertAt:]...)
-
-	// Grow the trak and moov size fields by the inserted box length.
-	setBoxSize(newTail, trakStart, trakHdr, trakSize+boxLen)
-	setBoxSize(newTail, 0, moovHdr, moovSize+boxLen)
-
-	// Rewrite from moovOff onward.
-	if _, err := f.WriteAt(newTail, int64(moovOff)); err != nil {
-		return err
+	trak := around[1]
+	at, box := trak.start+trak.size, spherical360Box()
+	if half {
+		in := trak
+		for _, want := range []string{"mdia", "minf", "stbl", "stsd"} {
+			start, size, hdr, ok := findChild(b, in.start, in.size, in.hdr, want)
+			if !ok {
+				return nil, fmt.Errorf("%s not found", want)
+			}
+			in = boxAt{start, size, hdr}
+			around = append(around, in)
+		}
+		// stsd: version and flags, a count, then the entry that describes the video.
+		start := in.start + in.hdr + 8
+		_, size, hdr, ok := boxHeader(b, start)
+		if !ok || start+size > in.start+in.size {
+			return nil, fmt.Errorf("video sample description not found")
+		}
+		around = append(around, boxAt{start, size, hdr})
+		// The entry has 78 bytes of its own, then the decoder's configuration, which the new
+		// boxes come right after. Others, such as pasp, have to stay behind them.
+		at, box = 0, spherical180Boxes()
+		for _, want := range []string{"avcC", "hvcC"} {
+			if s, z, _, ok := findChild(b, start, size, hdr+78, want); ok {
+				at = s + z
+			}
+		}
+		if at == 0 {
+			return nil, fmt.Errorf("decoder configuration not found")
+		}
 	}
-	return f.Truncate(int64(moovOff + len(newTail)))
+
+	out := make([]byte, 0, len(b)+len(box))
+	out = append(append(append(out, b[:at]...), box...), b[at:]...)
+	for _, p := range around {
+		setBoxSize(out, p.start, p.hdr, p.size+len(box))
+	}
+	return out, nil
 }

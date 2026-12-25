@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drives</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
+</head>
+<body class="drives">
+  <header class="dhead">
+    <div class="meta">
+      <h1>Indexing Results</h1>
+      <small id="sub"></small>
+      <small class="hidden" id="searching"><i class="spinner"></i>Searching your network for your comma. You can use the list now.</small>
+    </div>
+    <span class="meter hidden" id="headBar"><i></i></span>
+    <i class="spinner hidden" id="headSpin"></i>
+    <button class="btn" id="refresh" data-icon="refresh" aria-label="Scan again"></button>
+    <button class="btn" id="closeBtn" title="Closes this window only. Anything downloading, stitching or scanning carries on.">Close Window</button>
+  </header>
+
+  <div class="line hidden" id="netNote" data-icon="wifi">
+    <span>Your comma hasn't been found on this network before, so it wasn't searched.</span>
+    <button class="btn small" id="searchNet" title="Look for the comma on every device on this network. Best on a network you know.">Search This Network</button>
+  </div>
+  <div class="line quiet hidden" id="storage">
+    <span>Comma storage</span><span class="meter"><i></i></span><span id="storageText"></span>
+  </div>
+  <div class="caution hidden" id="atRisk" data-icon="warn"><span></span></div>
+
+  <div class="middle" id="middle">
+    <div class="meter hidden" id="midBar"><i></i></div>
+    <i class="spinner big hidden" id="midSpin"></i>
+    <p id="midText"></p>
+    <small id="midMore"></small>
+  </div>
+
+  <div class="selrow hidden" id="selRow">
+    <label><input type="checkbox" id="selAll" />Select all</label>
+    <small class="hint">Click to select · Shift-click for a range · Ctrl-click to add or remove one</small>
+    <small id="selCount"></small>
+  </div>
+  <div class="list hidden" id="list"></div>
+
+  <div class="problem hidden" id="blocked" data-icon="warn"><span></span></div>
+  <footer class="dfoot hidden" id="idleFoot">
+    <button class="btn" id="syncBtn" data-icon="down"></button>
+    <select id="syncOrder" aria-label="Sync order" title="The order Sync New downloads and renders drives in (also in Settings)">
+      <option value="oldest">Oldest first</option>
+      <option value="newest">Newest first</option>
+      <option value="choose">Let me choose the order each time</option>
+    </select>
+    <span class="gap"></span>
+    <button class="btn" id="selBtn"></button>
+    <button class="btn primary" id="allBtn" title="Downloads and stitches every drive still on the comma that isn't synced yet, in the sync order. Drives already synced are left alone."></button>
+  </footer>
+  <footer class="dfoot hidden" id="runFoot">
+    <i class="spinner"></i><small id="runText"></small>
+    <span class="gap"></span>
+    <button class="btn danger" id="stopBtn">Stop</button>
+  </footer>
+
+  <dialog id="order" aria-labelledby="orderTitle">
+    <h1 id="orderTitle">Order this sync</h1>
+    <small>Drag the drives into the order you want. They download in this order, and with “Download all drives first” on they're rendered in the same order afterwards. Untick a drive to leave it for later.</small>
+    <div class="sorts">
+      <button class="btn small" data-sort="newest">Newest First</button>
+      <button class="btn small" data-sort="oldest">Oldest First</button>
+      <button class="btn small" data-sort="risk">At-Risk First</button>
+    </div>
+    <div class="olist" id="olist"></div>
+    <div class="dfoot">
+      <small id="orderCount"></small>
+      <span class="gap"></span>
+      <button class="btn" id="orderCancel">Cancel</button>
+      <button class="btn primary" id="orderStart">Start Sync</button>
+    </div>
+  </dialog>
+  <script type="module" src="drives.js"></script>
+</body>
+</html>

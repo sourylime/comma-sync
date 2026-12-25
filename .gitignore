@@ -24,8 +24,26 @@ Raw HEVC Chunks/
 *.ts
 .processed_routes
 .last_ip
+*.gpx
+
+# Private notes, session logs, keys and settings — never commit
+plan/
+claude-history/
+linux-machine/
+.claude/
+CLAUDE*.md
+START-HERE*.md
+*.jsonl
+id_ed25519*
+id_rsa*
+*.pem
+*.p12
+.env
 
 # macOS cruft
 .DS_Store
 core/core
 Comma Sync Beta.app/
+core/core.exe
+# The bundled ffmpeg and its sources (macos-app/build-ffmpeg.sh)
+macos-app/tools/

@@ -1,13 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 )
 
@@ -45,7 +46,7 @@ func featherMaskPNG(w, h, feather int) (string, error) {
 			img.SetGray(x, y, color.Gray{Y: uint8(a)})
 		}
 	}
-	f, err := os.CreateTemp("", "csync_mask_*.png")
+	f, err := os.CreateTemp(tempDir(), "csync_mask_*.png")
 	if err != nil {
 		return "", err
 	}
@@ -68,13 +69,13 @@ func featherMaskPNG(w, h, feather int) (string, error) {
 // Same conventions as the other extra outputs: hardware decode on macOS, atomic
 // ".part" write validated before rename, and skip when an up-to-date output exists.
 // Needs wide + driver; the road overlay is included when that camera exists too.
-func verticalVideo(outdir, stamp, suffix string) {
+func verticalVideo(ctx context.Context, outdir, stamp, suffix string, pg *progressGroup) error {
 	wide := filepath.Join(outdir, stamp+"__wide"+suffix+".mp4")
 	driver := filepath.Join(outdir, stamp+"__driver"+suffix+".mp4")
 	road := filepath.Join(outdir, stamp+"__road"+suffix+".mp4")
 	if !mp4OK(wide) || !mp4OK(driver) {
 		logf("      vertical: needs the wide + driver cameras — skipped for %s", stamp)
-		return
+		return nil
 	}
 	haveRoad := mp4OK(road)
 
@@ -98,7 +99,7 @@ func verticalVideo(outdir, stamp, suffix string) {
 			ver, _ := mp4CommentTag(m, "csync-render=")
 			if ver == verticalRenderTag() && outputFresh(m, inputs) {
 				logf("      vertical [driver %s] already rendered — skipped re-encode: %s", pos, filepath.Base(m))
-				return
+				return nil
 			}
 			out = m // stale — rebuild it in place
 			break
@@ -121,15 +122,19 @@ func verticalVideo(outdir, stamp, suffix string) {
 	var fc, maskPath string
 	top := "[wtop]"
 	wideShift, drvShift := "", ""
+	maxShift := 0.0 // the largest time shift applied, for the output check
 	if haveRoad {
 		if lag := camLagSecs(road, wide, "road", "wide"); lag != 0 {
 			wideShift = fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
+			maxShift = math.Max(maxShift, math.Abs(lag))
 		}
 		if lag := camLagSecs(road, driver, "road", "driver"); lag != 0 {
 			drvShift = fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
+			maxShift = math.Max(maxShift, math.Abs(lag))
 		}
 	} else if lag := camLagSecs(wide, driver, "wide", "driver"); lag != 0 {
 		drvShift = fmt.Sprintf("setpts=PTS-%.4f/TB,", lag)
+		maxShift = math.Abs(lag)
 	}
 	fc = fmt.Sprintf("[0:v]%snull[wd];", wideShift)
 
@@ -167,9 +172,7 @@ func verticalVideo(outdir, stamp, suffix string) {
 
 	args := []string{"-y", "-loglevel", "error"}
 	for _, p := range inputs {
-		if runtime.GOOS == "darwin" {
-			args = append(args, "-hwaccel", "videotoolbox")
-		}
+		args = append(args, inputHWArgs(p)...)
 		args = append(args, "-i", p)
 	}
 	// The blend mask is a still image, so loop it to cover the whole render. It must be
@@ -178,26 +181,26 @@ func verticalVideo(outdir, stamp, suffix string) {
 		defer os.Remove(maskPath)
 		args = append(args, "-loop", "1", "-i", maskPath)
 	}
-	args = append(args, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?")
-	if runtime.GOOS == "darwin" {
-		args = append(args, "-c:v", "h264_videotoolbox", "-b:v", "20M")
-	} else {
-		args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p")
-	}
+	pre, encFC, vLabel, encArgs := videoEncodeArgs(fc, "20M", "21")
+	args = append(pre, args...)
+	args = append(args, "-filter_complex", encFC, "-map", vLabel, "-map", "0:a?")
+	args = append(args, encArgs...)
 	// Stamp the driver position so a later run can tell which arrangement this file is.
 	args = append(args, "-c:a", "copy", "-movflags", "+faststart",
 		"-metadata", "comment=csync-vertical="+pos+";csync-render="+verticalRenderTag(),
 		"-f", "mp4", part)
 
-	if err := runFFmpegProgress(args, mp4Duration(wide), 0, "vertical video"); err != nil || !mp4OK(part) {
-		os.Remove(part)
-		emit(ProgressEvent{Type: "error", Message: "vertical video failed for " + stamp})
-		return
+	err := runFFmpegProgress(ctx, args, mp4Duration(wide), 0, "vertical video", pg)
+	if err := extraRenderOK(err, part, inputs, maxShift); err != nil {
+		return extraFailed(ctx, "vertical video", out, stamp, err)
 	}
-	os.Rename(part, out)
+	if err := os.Rename(part, out); err != nil {
+		return extraFailed(ctx, "vertical video", out, stamp, err)
+	}
 	tag := "wide+driver"
 	if haveRoad {
 		tag = "road-sharpened wide + driver"
 	}
 	logf("      vertical (%s, driver %s): %s", tag, pos, filepath.Base(out))
+	return nil
 }

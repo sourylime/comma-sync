@@ -15,10 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the privacy check reads the whole history
+      - name: Privacy check (no personal data in any commit)
+        run: python3 tools/privacy_check.py history --generic
       - name: bash syntax check
         run: |
           bash -n comma-sync.sh
           bash -n macos-app/build.sh
+          bash -n macos-app/build-ffmpeg.sh
+          bash -n macos-app/check-ffmpeg.sh
+          bash -n tools/install-hooks.sh
       - name: ShellCheck (fail only on errors)
         uses: ludeeus/action-shellcheck@master
         with:
@@ -37,7 +44,7 @@ jobs:
       - name: Verify bundle contents
         run: |
           test -f "Comma Sync.app/Contents/MacOS/CommaSync"
-          test -f "Comma Sync.app/Contents/Resources/comma-sync"
+          test -f "Comma Sync.app/Contents/MacOS/comma-sync"
           test -f "Comma Sync.app/Contents/Resources/icon.icns"
       - name: Package
         run: ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" Comma-Sync-macOS.zip
@@ -64,6 +71,10 @@ jobs:
       - name: Build
         working-directory: core
         run: go build ./...
+      - name: Test
+        if: matrix.os != 'windows-latest'   # not tried there yet
+        working-directory: core
+        run: go test ./...
 
   tauri-gui:
     name: Build Tauri installers (${{ matrix.os }})
@@ -97,6 +108,10 @@ jobs:
           go build -trimpath -ldflags "-s -w" \
             -o "../gui/src-tauri/binaries/comma-sync-${triple}${ext}" .
           ls -la ../gui/src-tauri/binaries
+      - name: Test the Rust shell
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: gui/src-tauri
+        run: cargo test
       - name: Build installers (bundles the core sidecar)
         uses: tauri-apps/tauri-action@v0
         with:

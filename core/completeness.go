@@ -50,7 +50,7 @@ func individualAudioCurrent(path string) bool {
 }
 
 // outputFresh reports whether the output at `out` exists and is at least as new as
-// every input — used so a combined/360 video is rebuilt when its source per-camera
+// every input — used so a combined or 360/180 video is rebuilt when its source per-camera
 // videos have been re-stitched (e.g. after more chunks were downloaded).
 func outputFresh(out string, inputs []string) bool {
 	oi, err := os.Stat(out)
@@ -79,13 +79,16 @@ func stitchedOutputsOK(route string) bool {
 //
 // This is the gate for deleting raw chunks, so it must cover the extra outputs too, not
 // just the per-camera videos. The extra renderers report failure by logging and
-// returning, so a combined/360/vertical that failed to render is otherwise invisible
+// returning, so a combined, 360/180 or vertical video that failed to render is otherwise invisible
 // here — and the chunks needed to make it would be deleted while the video the user
 // asked for does not exist.
 func stitchedOutputsStatus(route string) (bool, string) {
 	segs := localSegs(route)
 	if len(segs) == 0 {
 		return false, "no chunks"
+	}
+	if !localRouteLooksComplete(route) {
+		return false, "part of the footage (not every chunk is here and verified)"
 	}
 	cams := camerasOf(segs)
 	if len(cams) == 0 {
@@ -103,7 +106,7 @@ func stitchedOutputsStatus(route string) (bool, string) {
 }
 
 // extrasPresent checks the optional outputs the user switched on. An output that cannot
-// apply to this drive (a 360 needs all three cameras; a vertical needs wide + driver)
+// apply to this drive (a 360 video needs all three cameras; a vertical needs wide + driver)
 // is not counted as missing.
 func extrasPresent(outdir, stamp string) (bool, string) {
 	has := func(lbl string) bool {
@@ -125,9 +128,13 @@ func extrasPresent(outdir, stamp string) (bool, string) {
 			}
 		}
 	}
-	if with360() && has("road") && has("wide") && has("driver") {
-		if !mp4OK(filepath.Join(outdir, stamp+"__vr360.mp4")) {
-			return false, "360 video"
+	if v, _ := vrChoice(); with360() && !has(v.label) {
+		possible := true
+		for _, c := range v.cams {
+			possible = possible && has(c)
+		}
+		if possible {
+			return false, v.name
 		}
 	}
 	if withVertical() && has("wide") && has("driver") {
@@ -153,6 +160,14 @@ func extrasPresent(outdir, stamp string) (bool, string) {
 // at least one segment, contiguous segment numbers, and every segment carrying the
 // same non-empty set of camera .hevc files with no zero-byte files. The online path
 // verifies file-for-file against the device instead (see pullRoute).
+//
+// A chunk whose verification record (sidecar.go) no longer matches it — changed size or
+// time since it was proven — fails the check: it has to be checked again. Chunks with no
+// record (downloaded by older versions) are judged as before.
+//
+// Segments downloaded by this version also record which cameras the comma had (the
+// sidecar's Expected list): there, every expected camera must be present. Only segments
+// without that record fall back to "the same cameras as the other segments".
 func localRouteLooksComplete(route string) bool {
 	segs := localSegs(route) // sorted ascending by segment number
 	if len(segs) == 0 {
@@ -164,6 +179,9 @@ func localRouteLooksComplete(route string) bool {
 			return false // gap in the segment numbering
 		}
 		cams := map[string]bool{}
+		sidecarMu.Lock()
+		expected := readSidecar(filepath.Join(chunksDir(), s)).Expected
+		sidecarMu.Unlock()
 		files, _ := os.ReadDir(filepath.Join(chunksDir(), s))
 		for _, f := range files {
 			if !strings.HasSuffix(f.Name(), ".hevc") {
@@ -173,12 +191,23 @@ func localRouteLooksComplete(route string) bool {
 			if err != nil || info.Size() == 0 {
 				return false
 			}
+			if trustOf(filepath.Join(chunksDir(), s, f.Name())) == chunkChanged {
+				return false
+			}
 			cams[f.Name()] = true
+		}
+		if len(expected) > 0 {
+			for _, e := range expected {
+				if !cams[e] {
+					return false // the comma had it, it never arrived
+				}
+			}
+			continue
 		}
 		if len(cams) == 0 {
 			return false
 		}
-		if i == 0 {
+		if want == nil {
 			want = cams
 			continue
 		}

@@ -4,9 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 )
 
 func usage() {
@@ -14,24 +18,94 @@ func usage() {
 
 Usage:
   comma-sync discover               Find the comma, print its IP (JSON)
+  comma-sync gpu [--json]           Report which video encoder will be used, and why (JSON: the NVIDIA cards)
   comma-sync list [--json]          List drives on this computer + still on the comma
   comma-sync sync [--json]          Download new drives and stitch them
   comma-sync restitch <route> [--json]   Re-stitch one drive (re-downloads if needed)
   comma-sync download <route> [--json]   Download one drive's chunks only (no stitch)
   comma-sync batch <route...> [--json]   Process several drives (all transfers, then stitches)
+  comma-sync space <folder...>      Room left on the drives these folders are on (JSON)
+  comma-sync tripmap <drive folder> Draw a drive's map from its GPS track, print where it is (JSON)
   comma-sync update-check [--json]  Check GitHub for a newer release
   comma-sync version
 
 Env: ROOT, CHUNKS_DIR, COMMA_IP, REMOTE_PORT, SSH_KEY, WITH_AUDIO,
-     CLEAN_RAW, SKIP_LATEST, MIN_AGE_SECS, FPS, USE_USB, USB_PORT`)
+     CLEAN_RAW, SKIP_LATEST, MIN_AGE_SECS, FPS, USE_USB, USB_PORT,
+     SYNC_ORDER, EXTRAS_LAST, WITH_COMBINED, WITH_360, VR_VIEW,
+     VR_QUALITY, WITH_VERTICAL, WITH_TRIPS, MAP_STREETS, MAP_STYLE,
+     NVENC_GPU`)
 }
 
 func fail(err error) {
+	flushEvents() // don't exit on top of queued output
 	fmt.Fprintln(os.Stderr, "!! "+err.Error())
+	removeTempDir()
+	if errors.Is(err, errBusy) {
+		os.Exit(exitBusy)
+	}
 	os.Exit(1)
 }
 
+// skipSynced (--skip-synced) makes `batch` pass over drives already recorded as synced,
+// so "Download All" never re-renders finished work. Without it a batch re-stitches what
+// it is given, which is what Re-stitch means.
+var skipSynced bool
+
+// prepareWork runs before any command that downloads or stitches: it refuses to start
+// on a footage drive that isn't connected, takes the folder lock so a second run can't
+// trample this one, and arranges a tidy stop when the app presses Stop.
+func prepareWork() {
+	for _, d := range []string{chunksDir(), rootDir()} {
+		if v := missingVolume(d); v != "" {
+			fail(fmt.Errorf("the drive \"%s\" isn't connected — plug it in and try again (%s)", v, d))
+		}
+	}
+	if err := lockFolders(); err != nil {
+		fail(err)
+	}
+	handleStop()
+}
+
+// handleStop: on SIGTERM/SIGINT (the app's Stop button, Ctrl-C) stop what we started,
+// write out the last events and leave. Finished files are always safe — every download
+// and render is written to a .part and renamed only when complete — so stopping costs
+// only the file in progress, which the next run resumes or redoes.
+func handleStop() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGTERM, os.Interrupt)
+	stopOnClose, liveSettings := os.Getenv("STOP_ON_STDIN_CLOSE") == "1", os.Getenv("LIVE_SETTINGS") == "1"
+	if stopOnClose || liveSettings {
+		go func() {
+			if liveSettings {
+				readLiveSettings(os.Stdin)
+			} else {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+			}
+			// The Linux and Windows app asks for a stop by closing our standard input: Windows
+			// has no SIGTERM, and this way a run also ends cleanly if the app itself goes away.
+			if stopOnClose {
+				ch <- syscall.SIGTERM
+			}
+		}()
+	}
+	go func() {
+		<-ch
+		stopChildren()
+		emit(ProgressEvent{Type: "log", Message: "==> Stopped. Finished files are kept; the next run picks up the rest."})
+		flushEvents()
+		removeTempDir()
+		os.Exit(130)
+	}()
+}
+
+// streamList (--stream, with --json) makes `list` report in two phases. The plain form
+// still prints a single array, which the Linux/Windows app relies on.
+var streamList bool
+
 func main() {
+	// Events are written by a background goroutine, so the last of them have to be
+	// drained before the process goes away.
+	defer flushEvents()
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -43,11 +117,25 @@ func main() {
 		switch {
 		case a == "--json":
 			jsonProgress = true
+		case a == "--stream":
+			streamList = true
+		case a == "--skip-synced":
+			skipSynced = true
 		case strings.HasPrefix(a, "-"):
 			// ignore unknown flags for now
 		default:
 			positional = append(positional, a)
 		}
+	}
+
+	// The query commands answer with ONE document on stdout, so nothing else may be
+	// written there; events raised while they work go to stderr.
+	switch os.Args[1] {
+	case "list", "discover", "space", "tripmap", "update-check":
+		eventsToStderr = true
+	case "sync", "batch", "download", "restitch":
+		prepareWork()
+		defer removeTempDir()
 	}
 
 	switch os.Args[1] {
@@ -65,6 +153,28 @@ func main() {
 		fmt.Println(string(out))
 
 	case "list":
+		if jsonProgress && streamList {
+			// Two snapshots, one JSON object per line: everything on this Mac as soon as
+			// the disk scan finishes, then the full list once the comma has answered. Lines
+			// saying how far it is come in between (scanprogress.go).
+			scanOut = func(line []byte) { fmt.Println(string(line)) }
+			printSnapshot := func(phase string, d []Drive) {
+				if d == nil {
+					d = []Drive{}
+				}
+				var st *commaStorage
+				if phase == "final" {
+					st = lastStorage // how full the comma is, when it answered
+				}
+				writeScanLine(struct {
+					Phase  string        `json:"phase"`
+					Drives []Drive       `json:"drives"`
+					Comma  *commaStorage `json:"comma,omitempty"`
+				}{phase, d, st})
+			}
+			printSnapshot("final", listDrivesPhased(func(local []Drive) { printSnapshot("local", local) }))
+			break
+		}
 		drives := listDrives()
 		if jsonProgress {
 			out, _ := json.Marshal(drives)
@@ -108,8 +218,47 @@ func main() {
 			fail(err)
 		}
 
+	case "space":
+		type room struct {
+			Free  int64 `json:"free"`
+			Total int64 `json:"total"`
+		}
+		rooms := make([]*room, len(positional)) // null = can't be told
+		for i, dir := range positional {
+			if free, total, ok := diskSpace(dir); ok {
+				rooms[i] = &room{free, total}
+			}
+		}
+		out, _ := json.Marshal(rooms)
+		fmt.Println(string(out))
+
+	case "tripmap":
+		if len(positional) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: comma-sync tripmap <drive folder>")
+			os.Exit(2)
+		}
+		if err := cmdTripMap(positional[0]); err != nil {
+			fail(err)
+		}
+
+	case "gpu":
+		if jsonProgress {
+			printNvidiaCards()
+		} else {
+			reportGPU()
+		}
+
 	case "update-check":
 		cmdUpdateCheck(os.Args[2:])
+
+	case "update-support":
+		cmdUpdateSupport(parseUpdateArgs(os.Args[2:]))
+
+	case "update-install", "update-apply", "update-finish":
+		run := map[string]func(updateArgs) error{"update-install": cmdUpdateInstall, "update-apply": cmdUpdateApply, "update-finish": cmdUpdateFinish}
+		if err := run[os.Args[1]](parseUpdateArgs(os.Args[2:])); err != nil {
+			fail(err)
+		}
 
 	case "version":
 		fmt.Println("comma-sync core " + coreVersion)
