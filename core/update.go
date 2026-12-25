@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const coreVersion = "2.0"
+const coreVersion = "2.0.1"
 
 // Default repo to check. Forks can override with --repo owner/name.
 const defaultRepo = "sourylime/comma-sync"

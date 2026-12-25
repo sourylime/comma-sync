@@ -382,7 +382,7 @@ struct DrivesView: View {
                     HStack(spacing: 5) {
                         if d.atRisk { badge("at risk", tint: .orange).help("The comma will delete this drive soon to make room, and it isn't synced yet") }
                         badge(d.stitchedOnly ? "videos only" : (d.onDevice ? "on comma" : "on Mac"))
-                            .help(d.stitchedOnly ? "Raw chunks are gone — rebuild new outputs (combined, 360/180, vertical) from the stitched videos" : "")
+                            .help(d.stitchedOnly ? "Raw chunks are gone — rebuild new outputs (combined, 360/180, vertical, trip map) from what is in its folder" : "")
                         if d.alreadySynced && !d.stitchedOnly {
                             badge("synced", tint: .green).help("Already stitched — the videos are in your output folder")
                         }

@@ -13,8 +13,11 @@ computer names, device ids) are listed one regular expression per line in plan/p
 which is never committed. Without that file the check still runs, but a push is refused.
 Add --generic to run without it on purpose (CI does).
 
+Everything found is listed, however long that gets, with a count of each kind at the end.
+
 It can't read pictures: look at every new screenshot yourself before committing it.
 """
+import collections
 import os
 import re
 import subprocess
@@ -70,14 +73,12 @@ def private_terms():
 class Check:
     def __init__(self, terms):
         self.terms = terms
-        self.found = []
+        self.found = {}  # (where, what, value), in the order found
         self.seen = 0
         self.pictures = set()
 
     def add(self, where, what, value=""):
-        item = (where, what, value)
-        if item not in self.found:
-            self.found.append(item)
+        self.found.setdefault((where, what, " ".join(value.split())))
 
     def path(self, p, where=None):
         if PRIVATE_PATHS.search(p):
@@ -96,18 +97,17 @@ class Check:
             for what, rx in rules.items():
                 for m in re.finditer(rx, v):
                     if not ALLOWED.match(m.group(0)):
-                        self.add(where, what, m.group(0)[:60].decode("latin1"))
+                        self.add(where, what, m.group(0).decode("latin1"))
             if self.terms:
                 for m in self.terms.finditer(v):
-                    self.add(where, "private detail", m.group(0)[:60].decode("latin1"))
+                    self.add(where, "private detail", m.group(0).decode("latin1"))
         if d[:3] == b"\xff\xd8\xff" or d[:8] == b"\x89PNG\r\n\x1a\n" or d[:4] == b"GIF8":
             self.pictures.add(where)
-            head = d[:200000]
-            i = max(head.find(b"Exif\0\0"), head.find(b"eXIf"))
-            if i >= 0 and re.search(rb"\x88\x25\x00\x04|\x25\x88\x04\x00", head[i:i + 4000]):
-                self.add(where, "GPS position in the picture")
-            for m in re.finditer(rb"(?:tEXt|iTXt)(Author|Artist|Copyright|Source|Comment)\0([^\0]{2,60})", d):
-                self.add(where, "picture metadata", m.group(0)[4:60].decode("latin1"))
+            for i in (m.start() for m in re.finditer(rb"Exif\0\0|eXIf", d)):  # at most 64 KB each
+                if re.search(rb"\x88\x25\x00\x04|\x25\x88\x04\x00", d[i:i + 65536]):
+                    self.add(where, "GPS position in the picture")
+            for m in re.finditer(rb"(?:tEXt|iTXt)(Author|Artist|Copyright|Source|Comment)\0([^\0]{2,})", d):
+                self.add(where, "picture metadata", m.group(0)[4:].decode("latin1"))
 
     def objects(self, listing):
         """listing: 'sha path' lines, as rev-list --objects prints them."""
@@ -144,10 +144,11 @@ class Check:
                 self.path(p.strip())
 
     def finish(self, label):
-        for where, what, value in self.found[:40]:
+        for where, what, value in self.found:
             print("  %s: %s%s" % (where, what, "  ->  " + value if value else ""), file=sys.stderr)
-        if len(self.found) > 40:
-            print("  ...and %d more" % (len(self.found) - 40), file=sys.stderr)
+        if len(self.found) > 1:
+            kinds = collections.Counter(what for _, what, _ in self.found).most_common()
+            print("  in all: " + ", ".join("%d x %s" % (n, what) for what, n in kinds), file=sys.stderr)
         note = "" if self.terms else " (general patterns only: plan/private-terms.txt not used)"
         if self.found:
             print("privacy check: %d problem(s) in %s%s" % (len(self.found), label, note), file=sys.stderr)

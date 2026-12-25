@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -275,5 +276,41 @@ func TestMapCacheIsTrimmed(t *testing.T) {
 	trimMapCache(dir)
 	if es, _ := os.ReadDir(dir); len(es) != 1 || es[0].Name() != "1-1-2.pbf" {
 		t.Errorf("left: %v", es)
+	}
+}
+
+// A drive whose chunks are gone, with the comma nowhere near, still gets its maps from the
+// track in its folder when it is made again, whether or not an extra video is wanted.
+func TestTripMapsWithoutChunks(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir, stamp := pretendTrip(t)
+	clearLive(t)
+	t.Setenv("CHUNKS_DIR", t.TempDir())
+	t.Setenv("MAP_STREETS", "0")
+	t.Setenv("MAP_STYLE", "both")
+	makeAV(t, filepath.Join(dir, stamp+"__road.mp4"), 20, "1")
+	track, _ := os.ReadFile(tripPath(dir, stamp))
+	light, dark := mapPath(dir, stamp, false), mapPath(dir, stamp, true)
+
+	t.Setenv("WITH_TRIPS", "0")
+	if _, err := stitchVideos(stamp, false); err != nil || fileExists(light) || fileExists(dark) {
+		t.Fatalf("trip maps are off: %v", err)
+	}
+	t.Setenv("WITH_TRIPS", "1")
+	for _, vertical := range []string{"0", "1"} {
+		t.Setenv("WITH_VERTICAL", vertical)
+		if _, err := stitchVideos(stamp, false); err != nil {
+			t.Fatal(err)
+		}
+		if !fileExists(light) || !fileExists(dark) {
+			t.Errorf("vertical %s: the maps weren't made", vertical)
+		}
+		os.Remove(light)
+		os.Remove(dark)
+	}
+	if now, _ := os.ReadFile(tripPath(dir, stamp)); !bytes.Equal(now, track) {
+		t.Error("the track was changed")
 	}
 }

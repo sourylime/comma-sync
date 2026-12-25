@@ -269,4 +269,7 @@ jobs:
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false $latest
       - name: Move main to it
         if: ${{ !startsWith(inputs.go_live, 'gui-v') }}
-        run: git push origin "HEAD:refs/heads/main"
+        # GitHub refuses this from a workflow when the release changes a file in .github/workflows.
+        run: |
+          git push origin "HEAD:refs/heads/main" ||
+            echo "::warning::main isn't moved. From a computer: git push origin '$TAG^{commit}:refs/heads/main'"

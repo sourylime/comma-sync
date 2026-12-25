@@ -93,6 +93,7 @@ func makeTripMap(outdir, stamp string) error {
 			os.Remove(part)
 			return err
 		}
+		logf("      trip map: %s", filepath.Base(out))
 	}
 	return nil
 }

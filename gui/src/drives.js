@@ -350,7 +350,7 @@ function idleStatus(d, done, failed) {
   } else {
     if (atRisk(d)) out.push(badge("at risk", "risk", "The comma will delete this drive soon to make room, and it isn't synced yet"));
     out.push(videosOnly(d)
-      ? badge("videos only", "", "Raw chunks are gone — rebuild new outputs (combined, 360/180, vertical) from the stitched videos")
+      ? badge("videos only", "", "Raw chunks are gone — rebuild new outputs (combined, 360/180, vertical, trip map) from what is in its folder")
       : badge(onComma(d) ? "on comma" : "on this computer", ""));
     if (d.synced && !videosOnly(d)) out.push(badge("synced", "synced", "Already stitched — the videos are in your output folder"));
   }

@@ -729,10 +729,13 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 		// longer on the comma. Here `route` is the stamp folder name.
 		if cams := stitchedCameras(route); len(cams) > 0 {
 			logf("==> %s: rebuilding from stitched videos (%s)", route, joinCams(cams))
-			if len(wantedExtras(os.Getenv)) == 0 {
+			outdir := filepath.Join(rootDir(), route)
+			hasTrack := withTrips() && fileExists(tripPath(outdir, route))
+			if len(wantedExtras(os.Getenv)) == 0 && !hasTrack {
 				logf("      nothing to rebuild — turn on a combined, 360/180 or vertical video first")
 			}
-			return stitched{route, filepath.Join(rootDir(), route), route}, nil
+			makeTrip(nil, outdir, route) // the map only needs the track that is there
+			return stitched{route, outdir, route}, nil
 		}
 		return stitched{}, fmt.Errorf("no local chunks for %s", route)
 	}
