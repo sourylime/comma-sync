@@ -63,6 +63,7 @@ import (
 //	HWENC=vaapi               opt in to VAAPI (see the measurement below)
 //	HWENC=nvenc               require NVENC rather than falling back
 //	NVENC_GPU=<n>|GPU-...     which card, by the number or the id nvidia-smi gives it
+//	EXTRAS_CODEC=h264|h265    what the extra videos are made in, on any encoder
 //	NVENC_CODEC=h264|hevc     encoder family
 //	NVENC_PRESET=p1..p7       NVENC speed/quality
 //	NVDEC=0                   keep decode on the CPU (required on pre-Maxwell
@@ -364,9 +365,28 @@ func videoEncodeArgs(fc, bitrate, crf string) (pre []string, outFC, mapLabel str
 // goes before the inputs, the graph, its last label and the encoder's own options.
 type encodeArgs func(fc, bitrate, crf string) (pre []string, outFC, mapLabel string, enc []string)
 
+// extraEncoder is what an extra video of w x h pixels is encoded with: H.264, which plays on nearly
+// everything, or H.265 when EXTRAS_CODEC asks for it and something here can make it.
+func extraEncoder(w, h int) encodeArgs {
+	if wantsH265(os.Getenv) {
+		if e := hevcEncoder(w, h); e != nil {
+			return e
+		}
+	}
+	return videoEncodeArgs
+}
+
+func wantsH265(get func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(get("EXTRAS_CODEC"))) {
+	case "h265", "hevc":
+		return true
+	}
+	return false
+}
+
 var hevcFound sync.Map // "8192x4096" -> func() encodeArgs
 
-// hevcEncoder is videoEncodeArgs for H.265, for pictures too large for H.264. Whether it
+// hevcEncoder is videoEncodeArgs for H.265. Pictures too large for H.264 need it. Whether it
 // works depends on the size as well (older Macs and graphics cards stop at 4096), so each is
 // tried by encoding one frame of that size. The processor does it when nothing else can,
 // slowly. nil: nothing here can.

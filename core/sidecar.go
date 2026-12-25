@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	mrand "math/rand"
 	"os"
 	"path/filepath"
@@ -141,7 +142,22 @@ func sidecarPics(p string) (int, bool) {
 	return e.Pics, matches && e.Pics > 0
 }
 
-// recordPics saves an ffprobe count so the next render can skip it. It never replaces a
+// countChunk counts a chunk's pictures by reading it. sure is false when it was our own counter
+// that did it, so that spotCheckCounts has a look at it too.
+func countChunk(p string) (n int, sure bool) {
+	if countTrust() {
+		if f, err := os.Open(p); err == nil {
+			defer f.Close()
+			c := &HEVCCounter{}
+			if _, err := io.Copy(c, f); err == nil && c.Pics > 0 {
+				return c.Pics, false
+			}
+		}
+	}
+	return countPackets(p), true
+}
+
+// recordPics saves a count so the next render can skip it. It never replaces a
 // verified record that no longer matches the file — that mismatch is what tells the
 // completeness check the chunk changed.
 func recordPics(p string, n int) {
@@ -177,14 +193,21 @@ func spotCheckCounts(pathOf, camOf func(int) string, counts []int, trusted []boo
 			byCam[camOf(i)] = append(byCam[camOf(i)], i)
 		}
 	}
+	var wg sync.WaitGroup
+	var wrong atomic.Bool
 	for cam, idx := range byCam {
 		i := idx[mrand.Intn(len(idx))]
-		if got := countPackets(pathOf(i)); got != counts[i] {
+		wg.Go(func() {
+			got := countPackets(pathOf(i))
+			if got == counts[i] {
+				return
+			}
+			wrong.Store(true)
 			counterOff.Store(true)
 			logf("      !! recorded frame count for %s was %d but ffprobe counts %d — counting every chunk with ffprobe from now on",
 				filepath.Join(filepath.Base(filepath.Dir(pathOf(i))), cam), counts[i], got)
-			return false
-		}
+		})
 	}
-	return true
+	wg.Wait()
+	return !wrong.Load()
 }

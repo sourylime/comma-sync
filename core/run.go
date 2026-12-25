@@ -121,6 +121,7 @@ func (w *syncRun) downloadNext() {
 	r := pop(&w.toDownload)
 	w.downloads++
 	driveStep("download", "downloading", r, w.downloads, w.downloads+len(w.toDownload))
+	keepConns(len(w.toDownload) > 0)
 	moved, err := w.download(r)
 	switch {
 	case err == nil:
@@ -136,6 +137,7 @@ func (w *syncRun) downloadNext() {
 		emit(ProgressEvent{Type: "error", Route: r, Message: err.Error()})
 	}
 	if len(w.toDownload) == 0 {
+		closeParked()
 		transfersDone(w.moved, w.moved+w.missed)
 	}
 }

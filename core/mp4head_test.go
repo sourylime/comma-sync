@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"os"
@@ -138,5 +139,90 @@ func TestUnreadableFolderIsReported(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(root, 0o755) })
 	if listStitched(); len(got) != 1 {
 		t.Fatalf("an unreadable folder gave %d problems", len(got))
+	}
+}
+
+// What is read straight from a finished video must be what ffprobe says about it.
+func TestVideoFactsMatchFFprobe(t *testing.T) {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	dir := t.TempDir()
+	at := func(n string) string { return filepath.Join(dir, n) }
+	x264 := []string{"-c:v", "libx264", "-preset", "ultrafast"}
+	sound := append([]string{"-f", "lavfi", "-i", "sine=duration=70", "-c:a", "aac"}, x264...)
+	makeVideo(t, at("silent.mp4"), x264...)
+	makeVideo(t, at("sound.mp4"), append(append([]string{}, sound...), "-metadata", "comment=csync-segs=2;csync-audio=6")...)
+	makeVideo(t, at("front.mp4"), append(append([]string{}, sound...), "-movflags", "+faststart", "-metadata", "comment=csync-layout=road,wide", "-metadata", "title=x")...)
+	makeVideo(t, at("hevc.mp4"), "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-tag:v", "hvc1")
+	makeVideo(t, at("vr.mp4"), x264...)
+	if err := addSpherical(at("vr.mp4"), true); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(n, what string) string {
+		out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", what, "-of", "default=nk=1:nw=1", at(n)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	num := func(s string) float64 { f, _ := strconv.ParseFloat(strings.Trim(s, ","), 64); return f }
+	for _, n := range []string{"silent.mp4", "sound.mp4", "front.mp4", "hevc.mp4", "vr.mp4"} {
+		v, ok := readVideoFacts(at(n))
+		if !ok {
+			t.Errorf("%s: can't read it", n)
+			continue
+		}
+		if want := num(ask(n, "format=duration")); math.Abs(v.dur-want) > 0.001 {
+			t.Errorf("%s: %v s, ffprobe says %v", n, v.dur, want)
+		}
+		if want := num(ask(n, "stream=duration")); math.Abs(v.videoDur-want) > 0.001 {
+			t.Errorf("%s: video %v s, ffprobe says %v", n, v.videoDur, want)
+		}
+		if want := num(ask(n, "stream=nb_frames")); v.frames != int(want) {
+			t.Errorf("%s: %d frames, ffprobe says %v", n, v.frames, want)
+		}
+		if want := num(ask(n, "stream=height")); v.height != int(want) {
+			t.Errorf("%s: %d high, ffprobe says %v", n, v.height, want)
+		}
+		if want := ask(n, "format_tags=comment"); v.comment != want {
+			t.Errorf("%s: comment %q, ffprobe says %q", n, v.comment, want)
+		}
+	}
+	makeVideo(t, at("fragments.mp4"), append(append([]string{}, sound...), "-movflags", "frag_keyframe+empty_moov")...)
+	b, _ := os.ReadFile(at("sound.mp4"))
+	os.WriteFile(at("cut.mp4"), b[:len(b)*2/3], 0o644)
+	os.WriteFile(at("junk.mp4"), []byte(strings.Repeat("not a video ", 1000)), 0o644)
+	for _, n := range []string{"fragments.mp4", "cut.mp4", "junk.mp4", "missing.mp4"} {
+		if _, ok := readVideoFacts(at(n)); ok {
+			t.Errorf("%s: claimed to read it", n)
+		}
+	}
+	// However an index is damaged, reading it must end, and without a crash.
+	moov := bytes.Index(b, []byte("moov")) - 4
+	for i := moov; i < len(b); i += 7 {
+		c := bytes.Clone(b)
+		c[i] ^= 0xff
+		os.WriteFile(at("bad.mp4"), c, 0o644)
+		readVideoFacts(at("bad.mp4"))
+	}
+}
+
+func TestConcatInput(t *testing.T) {
+	segs := []string{"r--0", "r--1"}
+	ref := map[string]int{"r--0": 1200, "r--1": 1200}
+	have := map[string]map[string]int{"r--0": {"a.hevc": 1200, "b.hevc": 1200}, "r--1": {"a.hevc": 1200, "b.hevc": 1190}}
+	if in, ok := concatInput("/x y", segs, "a.hevc", ref, have); !ok ||
+		in != "concat:file:"+filepath.Join("/x y", "r--0", "a.hevc")+"|file:"+filepath.Join("/x y", "r--1", "a.hevc") {
+		t.Errorf("%v %q", ok, in)
+	}
+	if _, ok := concatInput("/x", segs, "b.hevc", ref, have); ok {
+		t.Error("a camera with a gap needs frozen frames in between")
+	}
+	if _, ok := concatInput("/x|y", segs, "a.hevc", ref, have); ok {
+		t.Error("this folder's name can't be in a list of files")
+	}
+	if _, ok := concatInput("/"+strings.Repeat("x", 200_000), segs, "a.hevc", ref, have); ok {
+		t.Error("too long")
 	}
 }

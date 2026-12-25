@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -141,10 +142,13 @@ func angleSpread(outdir, stamp, suffix string, cams []string) (spread float64, l
 
 // mp4OK reports whether an MP4 is finished and playable. An interrupted render (e.g.
 // the Mac slept mid-stitch) leaves a file with no moov atom and no readable duration,
-// so we only trust/reuse a video that ffprobe reports a positive duration for.
+// so we only trust/reuse a video that has a positive duration.
 func mp4OK(path string) bool {
 	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
 		return false
+	}
+	if _, ok := readVideoFacts(path); ok {
+		return true
 	}
 	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
 		"-of", "default=nk=1:nw=1", path).Output()
@@ -401,7 +405,7 @@ func measureSegAudio(dir, s string, ref map[string]int) segAudio {
 	if r, ok := ref[s]; ok && r > 0 {
 		frames = r
 	} else if hevc := segFirstHEVC(segPath); hevc != "" {
-		frames = countPackets(filepath.Join(segPath, hevc))
+		frames, _ = countChunk(filepath.Join(segPath, hevc))
 	}
 	if frames <= 0 {
 		return segAudio{}
@@ -483,8 +487,9 @@ func reportMicGaps(g []segGapInfo) {
 //
 // feed, when non-nil, streams the camera's HEVC into ffmpeg (combinedHEVC is then
 // "pipe:0" and nframes must be known): the chunks go straight from the footage drive
-// into the mux, with no full-length copy written to the internal disk first.
-func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, audioPCM string, audioDur float64, out string, segCount int, label string, shared *sharedAudio) error {
+// into the mux, with no full-length copy written to the internal disk first. combinedHEVC can
+// also name the chunks themselves (see concatInput).
+func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, audioPCM string, audioDur float64, out string, segCount int, label string, shared *sharedAudio, pg *progressGroup) error {
 	part := out + ".part"
 	os.Remove(part)
 	// Stamp how many segments this was stitched from, so a later reuse check can tell
@@ -497,11 +502,13 @@ func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, aud
 		nframes = countPackets(combinedHEVC)
 	}
 	vsecs := float64(nframes) / fpsFloat()
-	var args []string
+	args := []string{"-y", "-loglevel", "error", "-f", "hevc"}
+	if strings.HasPrefix(combinedHEVC, "concat:") {
+		args = append(args, "-raw_packet_size", "1048576") // read in larger pieces than 1 KB
+	}
+	args = append(args, "-r", fps(), "-i", combinedHEVC)
 	if audioPCM == "" {
-		args = []string{"-y", "-loglevel", "error",
-			"-f", "hevc", "-r", fps(), "-i", combinedHEVC, "-c", "copy", "-tag:v", "hvc1",
-			"-metadata", segTag, "-f", "mp4", part}
+		args = append(args, "-c", "copy", "-tag:v", "hvc1", "-metadata", segTag, "-f", "mp4", part)
 	} else {
 		// NO time-stretching. The PCM is built segment by segment in lockstep with the
 		// video, so it is already aligned all the way through. Stretching it to make the
@@ -515,10 +522,9 @@ func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, aud
 		if m4a, ok := shared.forFrames(nframes); ok {
 			// Same bytes the per-camera encode below would produce (AAC encoding is
 			// deterministic), so only the container differs — and it is a pure copy.
-			args = []string{"-y", "-loglevel", "error",
-				"-f", "hevc", "-r", fps(), "-i", combinedHEVC, "-i", m4a,
+			args = append(args, "-i", m4a,
 				"-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-tag:v", "hvc1",
-				"-metadata", segTag, "-f", "mp4", part}
+				"-metadata", segTag, "-f", "mp4", part)
 		} else {
 			// Match the PCM to this camera's exact video length by cutting or adding
 			// silence at the END. Done here in Go rather than with an ffmpeg filter so the
@@ -527,15 +533,14 @@ func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, aud
 			if cleanup != nil {
 				defer cleanup()
 			}
-			args = []string{"-y", "-loglevel", "error",
-				"-f", "hevc", "-r", fps(), "-i", combinedHEVC,
+			args = append(args,
 				"-f", "s16le", "-ar", strconv.Itoa(audioRate), "-ac", "1", "-i", pcm,
 				"-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
 				"-c:a", "aac", "-b:a", "96k", "-tag:v", "hvc1",
-				"-metadata", segTag, "-f", "mp4", part}
+				"-metadata", segTag, "-f", "mp4", part)
 		}
 	}
-	if err := runFFmpegProgressIn(context.Background(), args, feed, vsecs, nframes, label, nil); err != nil {
+	if err := runFFmpegProgressIn(context.Background(), args, feed, vsecs, nframes, label, pg); err != nil {
 		os.Remove(part)
 		return err
 	}
@@ -655,7 +660,11 @@ func combineVideo(ctx context.Context, outdir, stamp, suffix string, pg *progres
 		args = append(args, inputHWArgs(p)...)
 		args = append(args, "-i", p)
 	}
-	pre, encFC, vLabel, encArgs := videoEncodeArgs(fc, "14M", "22")
+	w, h := 1920, 1800
+	if len(inputs) == 2 {
+		w, h = 2*1928, 1208
+	}
+	pre, encFC, vLabel, encArgs := extraEncoder(w, h)(fc, "14M", "22")
 	args = append(pre, args...)
 	args = append(args, "-filter_complex", encFC, "-map", vLabel, "-map", "0:a?")
 	args = append(args, encArgs...)
@@ -820,8 +829,7 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 
 	emit(ProgressEvent{Type: "log", Route: route, Message: fmt.Sprintf("==> Stitching drive %s  ->  %s", route, stamp)})
 
-	// The audio track is built in the background while the first camera's chunks are
-	// joined (which needs no audio); the first mux waits for it. On a drive where the mic
+	// The audio track is built in the background; the muxes wait for it. On a drive where the mic
 	// started late in some segment, building it includes a video decode for the alignment
 	// check, and running it alone used to hold the render at "audio track" for that long.
 	//
@@ -850,14 +858,7 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 		}
 		audioCh <- a
 	}()
-	var audio *audioTrack
-	waitAudio := func() audioTrack {
-		if audio == nil {
-			a := <-audioCh
-			audio = &a
-		}
-		return *audio
-	}
+	waitAudio := sync.OnceValue(func() audioTrack { return <-audioCh })
 	defer func() {
 		a := waitAudio()
 		a.shared.cleanup()
@@ -867,49 +868,77 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 	}()
 
 	tv := stepTimer("rendering the individual camera videos")
-	ok := true
-	for i, cam := range cams {
+	together := len(cams) > 1 && oneFastDisk(dir, outdir, tempDir())
+	var pg *progressGroup
+	if together {
+		var names []string
+		for _, cam := range cams {
+			names = append(names, labelFor(cam)+" video")
+		}
+		pg = newProgressGroup(route, "individual videos", names)
+	}
+	var failed atomic.Bool
+	one := func(i int, cam string) {
 		lbl := labelFor(cam)
-		out := filepath.Join(outdir, stamp+"__"+lbl+".mp4")
-		// Stream the chunks straight into the mux when every frame count is known (the
-		// usual case: they come from the download's sidecar). Otherwise join them into a
-		// temporary file first and count that, as before.
-		var feed func(io.Writer) error
-		combined, nframes := "pipe:0", cameraFrames(dir, segs, cam, fillRef, fillHave)
-		if nframes > 0 && streamConcat() {
-			want := nframes
-			feed = func(w io.Writer) error {
-				n, err := writeCameraFilled(w, dir, segs, cam, fillRef, fillHave)
-				if err == nil && n != want {
-					err = fmt.Errorf("streamed %d frames of %s, expected %d", n, lbl, want)
-				}
-				return err
-			}
-		} else {
-			var err error
-			combined, nframes, err = concatCameraFilled(dir, segs, cam, fillRef, fillHave)
-			if err != nil {
-				emit(ProgressEvent{Type: "error", Route: route, Message: "concat failed for " + lbl + ": " + err.Error()})
-				ok = false
-				continue
-			}
-		}
 		label := fmt.Sprintf("%s video (%d/%d)", lbl, i+1, len(cams))
-		a := waitAudio()
-		if err := muxCamera(combined, feed, nframes, a.pcm, a.dur, out, len(segs), label, a.shared); err != nil {
-			emit(ProgressEvent{Type: "error", Route: route, Message: "ffmpeg failed for " + lbl + ": " + err.Error()})
-			ok = false
-		} else {
-			tag := ""
-			if a.pcm != "" {
-				tag = " +audio"
-			}
-			logf("      %s%s: %s", lbl, tag, filepath.Base(out))
+		if pg != nil {
+			label = lbl + " video"
+			defer pg.update(label, 100)
 		}
-		if feed == nil {
+		out := filepath.Join(outdir, stamp+"__"+lbl+".mp4")
+		mux := func(in string, feed func(io.Writer) error, nframes int) error {
+			a := waitAudio()
+			return muxCamera(in, feed, nframes, a.pcm, a.dur, out, len(segs), label, a.shared, pg)
+		}
+		// Let ffmpeg read the chunks when every frame count is known (the usual case: they
+		// come from the download's sidecar), or stream them into it. Otherwise join them into
+		// a temporary file first and count that, as before.
+		var err error
+		if nframes := cameraFrames(dir, segs, cam, fillRef, fillHave); nframes > 0 && streamConcat() {
+			err = errors.New("not tried")
+			if in, ok := concatInput(dir, segs, cam, fillRef, fillHave); ok {
+				err = mux(in, nil, nframes)
+			}
+			if err != nil {
+				err = mux("pipe:0", func(w io.Writer) error {
+					n, err := writeCameraFilled(w, dir, segs, cam, fillRef, fillHave)
+					if err == nil && n != nframes {
+						err = fmt.Errorf("streamed %d frames of %s, expected %d", n, lbl, nframes)
+					}
+					return err
+				}, nframes)
+			}
+		} else {
+			combined, nframes, cerr := concatCameraFilled(dir, segs, cam, fillRef, fillHave)
+			if cerr != nil {
+				emit(ProgressEvent{Type: "error", Route: route, Message: "concat failed for " + lbl + ": " + cerr.Error()})
+				failed.Store(true)
+				return
+			}
+			err = mux(combined, nil, nframes)
 			os.Remove(combined)
 		}
+		if err != nil {
+			emit(ProgressEvent{Type: "error", Route: route, Message: "ffmpeg failed for " + lbl + ": " + err.Error()})
+			failed.Store(true)
+			return
+		}
+		tag := ""
+		if waitAudio().pcm != "" {
+			tag = " +audio"
+		}
+		logf("      %s%s: %s", lbl, tag, filepath.Base(out))
 	}
+	var wg sync.WaitGroup
+	for i, cam := range cams {
+		if together {
+			wg.Go(func() { one(i, cam) })
+		} else {
+			one(i, cam)
+		}
+	}
+	wg.Wait()
+	ok := !failed.Load()
 	tv()
 	if ok {
 		if spread, long, short := angleSpread(outdir, stamp, "", cams); spread > 0.5 {

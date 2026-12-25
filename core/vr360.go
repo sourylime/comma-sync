@@ -184,7 +184,7 @@ func (v vrView) render(ctx context.Context, q vrQuality, outdir, stamp, suffix s
 		args = append(args, inputHWArgs(p)...)
 		args = append(args, "-i", p)
 	}
-	encode, bitrate := videoEncodeArgs, fmt.Sprintf("%dM", v.mbit(q))
+	encode, bitrate := extraEncoder(w, h), fmt.Sprintf("%dM", v.mbit(q))
 	if q.hevc {
 		encode = hevcEncoder(w, h)
 	}

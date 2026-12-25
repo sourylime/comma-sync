@@ -52,6 +52,7 @@ pub struct Opts {
     vr360: bool,
     vr_view: String,
     vr_quality: String,
+    extras_codec: String,
     vertical: bool,
     vertical_pos: String,
     all_first: bool,
@@ -112,6 +113,7 @@ fn core_with(opts: &Opts, args: &[&str]) -> Command {
         .env("WITH_360", flag(opts.vr360))
         .env("VR_VIEW", &opts.vr_view)
         .env("VR_QUALITY", &opts.vr_quality)
+        .env("EXTRAS_CODEC", &opts.extras_codec)
         .env("WITH_VERTICAL", flag(opts.vertical))
         .env("VERTICAL_DRIVER_POS", &opts.vertical_pos)
         .env("SYNC_ORDER", if opts.all_first { "all-first" } else { "per-drive" })

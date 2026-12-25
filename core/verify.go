@@ -16,10 +16,13 @@ import (
 //
 // So every render is now also checked on its video stream: the frame count it should
 // have, and a duration that matches that frame count at the drive's frame rate (frames
-// evenly spaced, not crushed together). Both come from the MP4's index, ~50 ms.
+// evenly spaced, not crushed together). Both come from the MP4's index.
 
 // videoStreamFacts returns the first video stream's frame count and duration.
 func videoStreamFacts(path string) (frames int, dur float64, err error) {
+	if v, ok := readVideoFacts(path); ok && v.frames > 0 && v.videoDur > 0 {
+		return v.frames, v.videoDur, nil
+	}
 	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=nb_frames,duration", "-of", "default=nw=1", path).Output()
 	if err != nil {
@@ -50,6 +53,9 @@ func videoStreamFacts(path string) (frames int, dur float64, err error) {
 
 // videoHeight is the first video stream's, in pixels (0 = can't tell).
 func videoHeight(path string) int {
+	if v, ok := readVideoFacts(path); ok && v.height > 0 {
+		return v.height
+	}
 	out, _ := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=height", "-of", "default=nw=1:nk=1", path).Output()
 	first, _, _ := strings.Cut(string(out), "\n")

@@ -62,6 +62,15 @@ func motionOf(path string, rawHEVC bool) []float64 {
 	return normalize(s)
 }
 
+// both runs two measurements at the same time.
+func both[T any](a, b func() T) (x, y T) {
+	done := make(chan struct{})
+	go func() { x = a(); close(done) }()
+	y = b()
+	<-done
+	return x, y
+}
+
 // qcamChunkOffset returns how many seconds later qcamera.ts's video starts than the
 // camera chunk recorded beside it, so a gap measured inside qcamera.ts can be expressed
 // on the chunk's timeline: chunkTime = qcamTime + offset.
@@ -70,8 +79,7 @@ func motionOf(path string, rawHEVC bool) []float64 {
 // means the footage can't support the measurement, and guessing would be worse than
 // leaving the gap as the timestamps reported it.
 func qcamChunkOffset(qts, chunk string) float64 {
-	q := motionOf(qts, false)
-	c := motionOf(chunk, true)
+	q, c := both(func() []float64 { return motionOf(qts, false) }, func() []float64 { return motionOf(chunk, true) })
 	n := len(q)
 	if len(c) < n {
 		n = len(c)

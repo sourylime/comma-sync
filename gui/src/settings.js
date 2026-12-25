@@ -1,7 +1,7 @@
 // The Settings window: how syncs run, automatic syncing, extras and display.
 import { $, agoText, bind, emit, get, info, install, invoke, listen, onSetting, onWindows, reopen, set, show } from "./common.js";
 
-for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
+for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
 
 // ---- tabs ----------------------------------------------------------------------
 const tabs = [...document.querySelectorAll("[role=tab]")];

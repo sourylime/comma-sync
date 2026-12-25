@@ -12,15 +12,20 @@ import (
 // we stamp per-camera videos with "csync-segs=N" and combined videos with
 // "csync-layout=..." — or ("", false) if it isn't there.
 func mp4CommentTag(path, prefix string) (string, bool) {
-	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format_tags=comment",
-		"-of", "default=nk=1:nw=1", path).Output()
-	if err != nil {
-		return "", false
+	v, ok := readVideoFacts(path)
+	comment := v.comment
+	if !ok {
+		out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format_tags=comment",
+			"-of", "default=nk=1:nw=1", path).Output()
+		if err != nil {
+			return "", false
+		}
+		comment = string(out)
 	}
 	// The comment may carry several ";"-separated fields (e.g.
 	// "csync-vertical=bottom;csync-render=2"); match any of them. A single-field
 	// comment written by an older version still works.
-	for _, f := range strings.Split(strings.TrimSpace(string(out)), ";") {
+	for _, f := range strings.Split(strings.TrimSpace(comment), ";") {
 		if f = strings.TrimSpace(f); strings.HasPrefix(f, prefix) {
 			return strings.TrimPrefix(f, prefix), true
 		}

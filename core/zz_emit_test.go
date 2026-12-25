@@ -50,7 +50,7 @@ func TestEmitNeverBlocksProducers(t *testing.T) {
 }
 
 func TestProgressGroupMergesMembers(t *testing.T) {
-	g := newProgressGroup("r", []string{"vertical video", "combined video"})
+	g := newProgressGroup("r", "extras", []string{"vertical video", "combined video"})
 	g.update("vertical video", 40)
 	g.lastOut = time.Time{}
 	g.update("combined video", 20)

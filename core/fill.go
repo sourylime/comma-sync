@@ -148,7 +148,9 @@ func planFills(segs, cams []string) (ref map[string]int, have map[string]map[str
 					if n, ok := sidecarPics(p); trust && ok {
 						counts[i], trusted[i] = n, true
 					} else {
-						counts[i] = countPackets(p)
+						var sure bool
+						counts[i], sure = countChunk(p)
+						trusted[i] = !sure
 						recordPics(p, counts[i])
 					}
 				}
@@ -313,20 +315,48 @@ func concatCameraFilled(dir string, segs []string, cam string,
 	return tmp.Name(), frames, nil
 }
 
+// cameraSize gives a camera's picture size, for frozen frames: that of the first chunk there is.
+// Most drives have no gaps, so it's only looked up when asked for.
+func cameraSize(dir string, segs []string, cam string) func() (w, h int) {
+	return sync.OnceValues(func() (int, int) {
+		for _, s := range segs {
+			p := filepath.Join(dir, s, cam)
+			if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
+				if w, h := hevcGeom(p); w > 0 {
+					return w, h
+				}
+			}
+		}
+		return 0, 0
+	})
+}
+
+// concatInput names a camera's chunks as one input that ffmpeg reads by itself, which takes less
+// work than handing it every byte. ok is false when they aren't all there is to the video
+// (frozen frames go in between) or can't be named like that.
+func concatInput(dir string, segs []string, cam string, ref map[string]int, have map[string]map[string]int) (in string, ok bool) {
+	longest := 200_000
+	if runtime.GOOS == "windows" {
+		longest = 28_000 // its limit for a whole command line is 32,767
+	}
+	parts := make([]string, len(segs))
+	for i, s := range segs {
+		p := filepath.Join(dir, s, cam)
+		if ref[s] <= 0 || have[s][cam] != ref[s] || strings.Contains(p, "|") || runtime.GOOS == "windows" && len(p) > 240 {
+			return "", false
+		}
+		parts[i] = "file:" + p
+	}
+	in = "concat:" + strings.Join(parts, "|")
+	return in, len(parts) > 0 && len(in) <= longest
+}
+
 // cameraFrames is how many frames writeCameraFilled will produce for this camera,
 // worked out from the frame counts alone (no reading), or -1 when a chunk in it was
 // never counted — then the stream has to be written to a file and counted.
 func cameraFrames(dir string, segs []string, cam string, ref map[string]int, have map[string]map[string]int) int {
 	frames := 0
-	w := 0 // the same geometry test writeCameraFilled makes before it can freeze-fill
-	for _, s := range segs {
-		p := filepath.Join(dir, s, cam)
-		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
-			if w, _ = hevcGeom(p); w > 0 {
-				break
-			}
-		}
-	}
+	size := cameraSize(dir, segs, cam) // the same test writeCameraFilled makes before it can freeze-fill
 	for _, s := range segs {
 		real := false
 		if fi, err := os.Stat(filepath.Join(dir, s, cam)); err == nil && fi.Size() > 0 {
@@ -338,8 +368,10 @@ func cameraFrames(dir string, segs []string, cam string, ref map[string]int, hav
 			frames += n
 		}
 		if r, ok := ref[s]; ok {
-			if need := r - have[s][cam]; need > 0 && w > 0 {
-				frames += need
+			if need := r - have[s][cam]; need > 0 {
+				if w, _ := size(); w > 0 {
+					frames += need
+				}
 			}
 		} else if !real {
 			return -1 // writeCameraFilled refuses this drive; let it say why
@@ -355,17 +387,7 @@ func writeCameraFilled(tmp io.Writer, dir string, segs []string, cam string,
 
 	fail := func(e error) (int, error) { return 0, e }
 	frames := 0
-
-	// Geometry for any filler: take it from the first segment where this camera exists.
-	w, h := 0, 0
-	for _, s := range segs {
-		p := filepath.Join(dir, s, cam)
-		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
-			if w, h = hevcGeom(p); w > 0 {
-				break
-			}
-		}
-	}
+	size := cameraSize(dir, segs, cam)
 
 	prevPath, prevFrames := "", 0
 	still := ""
@@ -403,7 +425,11 @@ func writeCameraFilled(tmp io.Writer, dir string, segs []string, cam string,
 			return fail(fmt.Errorf("%s is missing from segment %s", cam, s))
 		}
 
-		if need > 0 && w > 0 {
+		w, h := 0, 0
+		if need > 0 {
+			w, h = size()
+		}
+		if w > 0 {
 			// Freeze on the last frame we actually have for this camera.
 			if still != "" {
 				os.Remove(still)

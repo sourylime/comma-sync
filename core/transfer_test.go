@@ -32,6 +32,7 @@ type fakeComma struct {
 	addr     string // the proxy's address (what the engine dials)
 	lieAbout atomic.Value
 	hashRuns atomic.Int32
+	logins   atomic.Int32
 
 	freezeAfter atomic.Int64 // freeze the next connection after this many bytes to the client (0 = never)
 	unplugAfter atomic.Int64 // after this many bytes the comma is "unplugged": silent, and refuses new connections
@@ -116,6 +117,7 @@ func (fc *fakeComma) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 	if err != nil {
 		return
 	}
+	fc.logins.Add(1)
 	defer sc.Close()
 	go func() { // answer keepalives like OpenSSH does
 		for r := range reqs {

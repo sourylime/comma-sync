@@ -336,6 +336,11 @@ final class AppModel: ObservableObject {
                 ud.set(value, forKey: key)
             }
         }
+        // Up to 2.0.1 the Settings window had one small size, which macOS remembers.
+        if !ud.bool(forKey: "settingsResizes") {
+            ud.removeObject(forKey: "NSWindow Frame com_apple_SwiftUI_Settings_window")
+            ud.set(true, forKey: "settingsResizes")
+        }
         // Folders set by an earlier version count as chosen; only a brand-new install is
         // asked to confirm where footage goes.
         if ud.object(forKey: "foldersConfirmed") == nil {
@@ -429,6 +434,7 @@ final class AppModel: ObservableObject {
         env["WITH_360"] = (ud.bool(forKey: "with360") && view.possible(cams)) ? "1" : "0"
         env["VR_VIEW"] = view.rawValue
         env["VR_QUALITY"] = ud.string(forKey: "vrQuality") ?? "best"
+        env["EXTRAS_CODEC"] = ud.string(forKey: "extrasCodec") ?? "h264"
         env["WITH_VERTICAL"] = (ud.bool(forKey: "withVertical") && canVertical) ? "1" : "0"
         env["VERTICAL_DRIVER_POS"] = ud.string(forKey: "verticalDriverPos") ?? "bottom"
         // With other cameras chosen for the next sync, the roles may be for those.

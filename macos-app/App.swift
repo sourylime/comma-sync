@@ -65,6 +65,8 @@ struct CommaSyncApp: App {
                 .environmentObject(model)
                 .environmentObject(model.auto)
         }
+        .defaultSize(width: 620, height: 800) // the longest page (Sync) fits without scrolling
+        .windowResizability(.contentMinSize)
 
         MenuBarExtra(isInserted: $showMenuBar) {
             MenuBarContent()

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -118,4 +119,62 @@ func writePub(t *testing.T, k ed25519.PrivateKey) {
 	t.Helper()
 	s, _ := ssh.NewSignerFromKey(k)
 	os.WriteFile(os.Getenv("SSH_KEY")+".pub", ssh.MarshalAuthorizedKey(s.PublicKey()), 0o644)
+}
+
+// A device that accepts the connection and then says nothing must not hold up a search.
+func TestSilentDeviceIsGivenUpOn(t *testing.T) {
+	writeKey(t, "")
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("COMMA_SYNC_CACHE_DIR", t.TempDir())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	for _, scan := range []bool{true, false} {
+		done := make(chan error, 1)
+		began := time.Now()
+		go func() {
+			c, err := dialAs("127.0.0.1", ln.Addr().(*net.TCPAddr).Port, 500*time.Millisecond, scan)
+			if c != nil {
+				c.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("scan %v: %v", scan, err)
+			}
+			if d := time.Since(began); d > 3*time.Second {
+				t.Errorf("scan %v: it took %s", scan, d)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("scan %v: still waiting", scan)
+		}
+	}
+}
+
+// The time limit is for the login only: a connection that is used afterwards keeps going.
+func TestLoginLimitEndsWithTheLogin(t *testing.T) {
+	fc := newFakeComma(t, testRoute)
+	h, p := fc.hostPort()
+	c, err := dial(h, p, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(1300 * time.Millisecond)
+	if !alive(c) {
+		t.Fatal("the connection was cut by the login's time limit")
+	}
 }

@@ -78,14 +78,18 @@ async fn open_window(app: AppHandle, name: String) -> Result<(), String> {
         let _ = app.emit(&format!("{name}-shown"), ());
         return Ok(());
     }
-    let (page, title, size, min) = match name.as_str() {
+    let (page, title, size, min): (_, _, (f64, f64), (f64, f64)) = match name.as_str() {
         "drives" => ("drives.html", "Drives", (820.0, 660.0), (660.0, 440.0)),
-        "settings" => ("settings.html", "Settings", (600.0, 660.0), (480.0, 420.0)),
+        // Its longest page (Sync) fits without scrolling.
+        "settings" => ("settings.html", "Settings", (660.0, 760.0), (460.0, 360.0)),
         _ => return Err("no such window".into()),
     };
+    // Not taller than the screen, less some room for panels and the title bar.
+    let screen = app.primary_monitor().ok().flatten().map(|m| m.size().to_logical::<f64>(m.scale_factor()).height);
+    let height = screen.map_or(size.1, |h| size.1.min(h - 110.0)).max(min.1);
     WebviewWindowBuilder::new(&app, &name, WebviewUrl::App(page.into()))
         .title(format!("{title} - {}", app_name(&app)))
-        .inner_size(size.0, size.1)
+        .inner_size(size.0, height)
         .min_inner_size(min.0, min.1)
         .build()
         .map(|_| ())

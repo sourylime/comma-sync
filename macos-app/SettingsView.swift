@@ -11,9 +11,19 @@ struct SettingsView: View {
             DisplaySettings().tabItem { Label("Display", systemImage: "menubar.rectangle") }
             AboutSettings().tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 560)
         .padding(.vertical, 8)
+        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
+        .background(ResizableWindow())
     }
+}
+
+// macOS makes the Settings window a fixed size. This lets it be resized like the others.
+private struct ResizableWindow: NSViewRepresentable {
+    final class Finder: NSView {
+        override func viewDidMoveToWindow() { window?.styleMask.insert(.resizable) }
+    }
+    func makeNSView(context: Context) -> NSView { Finder() }
+    func updateNSView(_ view: NSView, context: Context) { view.window?.styleMask.insert(.resizable) }
 }
 
 private struct SyncSettings: View {
@@ -111,13 +121,14 @@ private struct OutputSettings: View {
     @AppStorage("withTrips") private var withTrips = false
     @AppStorage("mapStreets") private var mapStreets = true
     @AppStorage("mapStyle") private var mapStyle = "light"
+    @AppStorage("extrasCodec") private var extrasCodec = "h264"
     @State private var zstd = findTool("zstd") != nil
 
     var body: some View {
         Form {
             Section {
                 Toggle("Make a trip map for each drive", isOn: $withTrips)
-                Text("Saves a map of the drive that opens in Preview (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs the next time they're downloaded or re-stitched while their raw chunks are still here.")
+                Text("Saves a map of the drive that opens in Preview (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Map style", selection: $mapStyle) {
                     Text("Light").tag("light")
@@ -136,9 +147,14 @@ private struct OutputSettings: View {
                 }
             } header: { Text("Trip maps") }
             Section {
-                Text("The extra videos (combined, 360/180, vertical), cameras and audio are set in the main window.")
+                Picker("Video format", selection: $extrasCodec) {
+                    Text("H.264").tag("h264")
+                    Text("H.265").tag("h265")
+                }
+                .pickerStyle(.segmented)
+                Text("H.264 plays on nearly everything. H.265 is quicker to make on a Mac, in files of the same size that look as good, but older phones, TVs and computers may not play it. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            } header: { Text("Extra videos") }
         }
         .formStyle(.grouped)
         .onAppear { zstd = findTool("zstd") != nil }

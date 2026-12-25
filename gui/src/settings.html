@@ -56,7 +56,7 @@
     <h2>Trip maps</h2>
     <div class="card">
       <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
-        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs the next time they're downloaded or re-stitched while their raw chunks are still here.</small>
+        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.</small>
         <small class="caution hidden" id="zstdNote" data-icon="warn"><span>Reading newer comma logs needs zstd. In a terminal, run: <code class="selectable" id="zstdCmd"></code></span></small></div></div>
       <div class="set"><label class="pick">Map style
         <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label>
@@ -64,13 +64,15 @@
       <div class="set opt"><input type="checkbox" id="mapStreets" aria-label="Show streets on the map" /><div>Show streets on the map
         <small>The streets come from OpenFreeMap, a free online map. Like any online map, it sees which area it's asked for. Your track and videos stay on this computer. Off: the map shows the route on its own.</small></div></div>
     </div>
-    <h2>Graphics card</h2>
+    <h2>Extra videos</h2>
     <div class="card">
+      <div class="set"><label class="pick">Video format
+        <select id="extrasCodec"><option value="h264">H.264</option><option value="h265">H.265</option></select></label>
+        <small>H.264 plays on nearly everything. H.265 is newer: older phones, TVs and computers may not play it, and without an NVIDIA card it can take longer to make. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.</small></div>
       <div class="set"><label class="pick">NVIDIA card for the extra videos
         <select id="nvCard" disabled><option value="">Automatic</option></select></label>
         <small id="nvNote">The combined, 360/180 and vertical videos are made on your NVIDIA card when possible. If you have more than one, choose which. This counts from the next sync.</small></div>
     </div>
-    <p><small>The extra videos (combined, 360/180, vertical), cameras and audio are set in the main window.</small></p>
   </main>
 
   <main role="tabpanel" id="display" aria-labelledby="tab-display">

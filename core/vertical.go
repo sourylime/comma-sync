@@ -181,7 +181,7 @@ func verticalVideo(ctx context.Context, outdir, stamp, suffix string, pg *progre
 		defer os.Remove(maskPath)
 		args = append(args, "-loop", "1", "-i", maskPath)
 	}
-	pre, encFC, vLabel, encArgs := videoEncodeArgs(fc, "20M", "21")
+	pre, encFC, vLabel, encArgs := extraEncoder(1928, 2416)(fc, "20M", "21")
 	args = append(pre, args...)
 	args = append(args, "-filter_complex", encFC, "-map", vLabel, "-map", "0:a?")
 	args = append(args, encArgs...)

@@ -163,13 +163,14 @@ func writeEvent(e ProgressEvent) {
 type progressGroup struct {
 	mu      sync.Mutex
 	route   string
+	title   string
 	order   []string
 	pct     map[string]float64
 	lastOut time.Time
 }
 
-func newProgressGroup(route string, labels []string) *progressGroup {
-	g := &progressGroup{route: route, pct: map[string]float64{}}
+func newProgressGroup(route, title string, labels []string) *progressGroup {
+	g := &progressGroup{route: route, title: title, pct: map[string]float64{}}
 	for _, l := range labels {
 		g.order = append(g.order, l)
 		g.pct[l] = 0
@@ -198,7 +199,7 @@ func (g *progressGroup) update(label string, pct float64) {
 		parts = append(parts, fmt.Sprintf("%s %.0f%%", strings.TrimSuffix(l, " video"), g.pct[l]))
 	}
 	mean := sum / float64(len(g.order))
-	msg := "extras: " + strings.Join(parts, " · ")
+	msg := g.title + ": " + strings.Join(parts, " · ")
 	g.mu.Unlock()
 	if mean > 99.5 {
 		mean = 99.5 // 100 is for the caller to announce

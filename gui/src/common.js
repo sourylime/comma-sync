@@ -18,6 +18,7 @@ const DEFAULTS = {
   clean: false,            // delete raw chunks after stitching
   combined: false, primaryCam: "road", secondaryCam: "wide", tertiaryCam: "driver",
   with360: false, vrView: "360", vrQuality: "best", // what the 360/180 video shows, see VR
+  extrasCodec: "h264",     // or h265: what the extra videos are made in
   withVertical: false, verticalPos: "bottom",
   syncOrder: "oldest",     // oldest, newest, choose
   atRiskFirst: true,
@@ -132,6 +133,7 @@ export function opts() {
     vr360: get("with360") && can.vr360,
     vr_view: vrView(),
     vr_quality: get("vrQuality"),
+    extras_codec: get("extrasCodec"),
     vertical: get("withVertical") && can.vertical,
     vertical_pos: get("verticalPos"),
     all_first: get("allFirst"),
@@ -159,6 +161,7 @@ export function live(cams) {
     WITH_360: flag(get("with360") && can.vr360),
     VR_VIEW: vrView(),
     VR_QUALITY: get("vrQuality"),
+    EXTRAS_CODEC: get("extrasCodec"),
     WITH_VERTICAL: flag(get("withVertical") && can.vertical),
     VERTICAL_DRIVER_POS: get("verticalPos"),
     ...(cams.join() === cameras().join()

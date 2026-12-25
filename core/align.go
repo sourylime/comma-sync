@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"os/exec"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Road→wide overlay registration. The default is the measured average for the comma 3X
@@ -186,22 +185,32 @@ func calibrateRoadOverlay(widePath, roadPath string) roadAlign {
 }
 
 func calibrateRoadOverlayUncached(widePath, roadPath string) roadAlign {
-	dur := 60.0
-	if out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
-		"-of", "csv=p=0", widePath).Output(); err == nil {
-		if d, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); err == nil && d > 0 {
-			dur = d
-		}
+	dur := mp4Duration(widePath)
+	if dur <= 0 {
+		dur = 60
 	}
 	var xs, ys, fs []float64
 	fracs := []float64{0.25, 0.5, 0.75}
+	type match struct {
+		a     roadAlign
+		score float64
+	}
+	found := make([]match, len(fracs))
+	var wg sync.WaitGroup
+	var done atomic.Int32
 	for i, frac := range fracs {
-		// Each match decodes a frame and searches over scale/offset — report it so the
-		// bar keeps moving instead of stalling before the encode starts.
-		emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "analyze",
-			Percent: float64(i) / float64(len(fracs)) * 100, Message: "Aligning road overlay"})
-		a, score := matchOne(widePath, roadPath, dur*frac)
-		if score < 0.15 { // weak/failed match — ignore this frame
+		wg.Go(func() {
+			found[i].a, found[i].score = matchOne(widePath, roadPath, dur*frac)
+			// Each decodes a frame and searches over scale and offset: report it, so that the
+			// bar keeps moving instead of stalling before the encode starts.
+			emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "analyze",
+				Percent: float64(done.Add(1)) / float64(len(fracs)) * 100, Message: "Aligning road overlay"})
+		})
+	}
+	wg.Wait()
+	for _, m := range found {
+		a := m.a
+		if m.score < 0.15 { // weak/failed match — ignore this frame
 			continue
 		}
 		// plausibility clamp: within a small neighborhood of the known geometry

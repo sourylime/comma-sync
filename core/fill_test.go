@@ -115,7 +115,7 @@ func TestCounterOnRealCorpus(t *testing.T) {
 		t.Fatal("no chunks in CSYNC_CORPUS")
 	}
 	for _, f := range files {
-		_, pics, err := hashFile(f)
+		_, pics, err := hashFile(f, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func TestStreamedConcatMatchesFileAndMuxes(t *testing.T) {
 		}
 		out := filepath.Join(t.TempDir(), "o.mp4")
 		feed := func(w io.Writer) error { _, err := writeCameraFilled(w, chunksDir(), segs, cam, ref, have); return err }
-		if err := muxCamera("pipe:0", feed, n, "", 0, out, len(segs), "test", nil); err != nil {
+		if err := muxCamera("pipe:0", feed, n, "", 0, out, len(segs), "test", nil, nil); err != nil {
 			t.Fatalf("%s: streamed mux: %v", cam, err)
 		}
 		if got := countPackets(out); got != n {

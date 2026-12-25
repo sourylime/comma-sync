@@ -79,12 +79,13 @@ The apps have their own settings and don't need these.
 | `EXTRAS_LAST` | `1` | Make every drive's individual videos first, then the extra ones; `0` = each drive's extras right after its own |
 | `NVENC_GPU` | _(empty)_ | Which NVIDIA card makes the extra videos: its number or its `GPU-…` id, as `nvidia-smi -L` shows them. Empty = the driver's first choice. In the Windows and Linux app: **Settings → Outputs** |
 | `HWENC` | _(empty)_ | `cpu` = make the extra videos on the processor; `nvenc` = try only an NVIDIA card; `vaapi` = use an Intel or AMD chip (Linux) |
+| `EXTRAS_CODEC` | `h264` | What the extra videos are made in: `h264` plays on nearly everything; `h265` is quicker to make on a Mac, but older devices may not play it. A video that is already there isn't made again for it. In the apps: **Settings → Outputs** |
 | `EXTRAS_PARALLEL` | `1` | `0` = render the extra videos one after another instead of at the same time |
 | `COUNT_MODE` | `trust` | `trust` = reuse frame counts taken during the download (spot-checked); `ffprobe` = always re-count |
 | `WITH_TRIPS` | `0` | `1` = also download the comma's small GPS logs and save a trip map (`.pdf`) and the exact track (`.gpx`) next to each drive's videos (newer logs need `zstd`) |
 | `MAP_STYLE` | `light` | `light`, `dark` or `both`: a dark map is saved as `__map_dark.pdf` |
 | `MAP_STREETS` | `1` | `0` = draw the route without streets, and don't ask OpenFreeMap for them |
-| `STREAM_CONCAT` | `1` | `0` = join a camera's chunks into a temporary file before muxing, instead of streaming them straight into ffmpeg |
+| `STREAM_CONCAT` | `1` | `0` = join a camera's chunks into a temporary file before muxing, instead of letting ffmpeg read them where they are |
 
 **Transfer & connection**
 
@@ -128,7 +129,8 @@ checked against the comma the next time it's reachable.
 ## How the videos are made
 
 - The comma records one-minute pieces of raw video per camera, in `/data/media/0/realdata/`.
-  They're joined into one MP4 per camera without re-encoding, so nothing is lost.
+  They're joined into one MP4 per camera without re-encoding, so nothing is lost. The cameras are
+  done at the same time when everything is on one disk, and one after another otherwise.
 - The comma's microphone starts a few seconds after its cameras. That gap is measured for every
   drive and put back, which keeps sound and picture together.
 - In the 360°, 180° wide + road and vertical videos the road camera is laid over the wide one,
@@ -138,7 +140,7 @@ checked against the comma the next time it's reachable.
   of a sphere, and end in `_180` for players that go by the name. Each view is its own file.
 - `best` and `high` are H.265, made by the graphics chip where it can (Macs, NVIDIA cards) and by
   the processor (libx265) otherwise. `standard` and `low` are H.264, which nearly everything
-  plays. The sizes stay within
+  plays, unless you choose H.265 for the extra videos. The sizes stay within
   [what Meta's headsets can decode](https://developers.meta.com/horizon/documentation/android-apps/media-requirements/).
 - Re-stitching a drive makes its 360/180 video again when the quality you chose is higher than
   the one it has. A better one that's already there is kept.

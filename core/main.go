@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 )
@@ -64,6 +65,11 @@ func prepareWork() {
 		fail(err)
 	}
 	handleStop()
+	// A download makes a lot of short-lived memory. Clearing it up less often takes a third off
+	// the processor's work, for about 10 MB more memory.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(400)
+	}
 }
 
 // handleStop: on SIGTERM/SIGINT (the app's Stop button, Ctrl-C) stop what we started,

@@ -80,7 +80,7 @@ func renderExtras(todo []extra, outdir, stamp, suffix string, putOff func(next p
 		for _, x := range todo {
 			names = append(names, x.name)
 		}
-		pg = newProgressGroup(curRoute, names)
+		pg = newProgressGroup(curRoute, "extras", names)
 	}
 
 	ctx := make([]context.Context, len(todo))

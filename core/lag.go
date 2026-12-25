@@ -179,8 +179,8 @@ func fmtLags(v []float64) string {
 
 // measureWindow does the correlation for one window of the drive.
 func measureWindow(widePath, camPath string, start, win float64) (float64, bool) {
-	wide := normalize(motionSeries(widePath, start, win))
-	cam := normalize(motionSeries(camPath, start, win))
+	wide, cam := both(func() []float64 { return normalize(motionSeries(widePath, start, win)) },
+		func() []float64 { return normalize(motionSeries(camPath, start, win)) })
 	n := len(wide)
 	if len(cam) < n {
 		n = len(cam)

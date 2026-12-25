@@ -505,8 +505,8 @@ type fileProof struct {
 }
 
 // hashFile reads a file from the drive (cache bypassed) and returns its SHA-256 and, for
-// a camera stream, its picture count.
-func hashFile(p string) (string, int, error) {
+// a camera stream, its picture count if count is set.
+func hashFile(p string, count bool) (string, int, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", 0, err
@@ -516,7 +516,7 @@ func hashFile(p string) (string, int, error) {
 	h := sha256.New()
 	cnt := &HEVCCounter{}
 	var w io.Writer = h
-	if strings.HasSuffix(p, ".hevc") {
+	if count && strings.HasSuffix(p, ".hevc") {
 		w = io.MultiWriter(h, cnt)
 	}
 	if _, err := io.Copy(w, f); err != nil {
@@ -558,9 +558,12 @@ func checkOne(j checkJob) fileProof {
 	if j.fetch && !verifyReadback() {
 		return j.flight
 	}
-	sum, pics, err := hashFile(j.f.lpath())
+	sum, pics, err := hashFile(j.f.lpath(), !j.fetch)
 	if err != nil {
 		return fileProof{err: err}
+	}
+	if j.fetch {
+		pics = j.flight.pics // counted as it came in, and it's the same file if the sums agree
 	}
 	if j.fetch && sum != j.flight.sum {
 		return fileProof{sum: sum, pics: pics, err: fmt.Errorf("re-read from the drive it differs from what was downloaded")}
@@ -894,7 +897,15 @@ func fetchAll(fetch []remoteFile, sc *sftp.Client, lm *linkMonitor, more func() 
 			xlm := newLinkMonitor(xc, lm.stall)
 			mu.Lock()
 			monitors = append(monitors, xlm)
-			cleanup = append(cleanup, func() { xlm.close(); xs.Close(); xc.Close() })
+			cleanup = append(cleanup, func() {
+				xlm.close()
+				xs.Close()
+				if firstErr != nil {
+					xc.Close()
+				} else {
+					parkConn(xc)
+				}
+			})
 			stopped := firstErr != nil
 			if !stopped {
 				wg.Add(1) // before jobs can close: see the opening.Wait below
@@ -1074,7 +1085,9 @@ func backoff(attempt int) time.Duration {
 }
 
 // alive reports whether an SSH connection still answers.
-func alive(c *ssh.Client) bool {
+func alive(c *ssh.Client) bool { return answers(c, 10*time.Second) }
+
+func answers(c *ssh.Client, within time.Duration) bool {
 	if c == nil {
 		return false
 	}
@@ -1086,7 +1099,7 @@ func alive(c *ssh.Client) bool {
 	select {
 	case err := <-reply:
 		return err == nil
-	case <-time.After(10 * time.Second):
+	case <-time.After(within):
 		return false
 	}
 }
@@ -1129,7 +1142,7 @@ func pullRouteResilient(route, host string, port int, reuse *ssh.Client, listed 
 		if c != nil {
 			unreachableSince = time.Time{}
 			h, p := host, port
-			lastErr = pullRoute(c, route, listed, func() (*ssh.Client, error) { return dial(h, p, 15*time.Second) })
+			lastErr = pullRoute(c, route, listed, func() (*ssh.Client, error) { return dialOrParked(h, p, 15*time.Second) })
 			listed = nil
 			if owned || lastErr != nil {
 				c.Close()
@@ -1171,7 +1184,7 @@ func fetchFromComma(route, host string, port int) (onDevice bool, err error) {
 		// It disconnected earlier in this run: don't wait on it again.
 		return false, fmt.Errorf("the comma disconnected earlier in this run")
 	}
-	c, err := dial(host, port, 12*time.Second)
+	c, err := dialOrParked(host, port, 12*time.Second)
 	if err != nil {
 		return false, fmt.Errorf("couldn't connect: %w", err)
 	}
@@ -1184,8 +1197,11 @@ func fetchFromComma(route, host string, port int) (onDevice bool, err error) {
 		}
 		return false, nil
 	}
-	err = pullRouteResilient(route, host, port, c, files)
-	c.Close()
+	if err = pullRouteResilient(route, host, port, c, files); err != nil {
+		c.Close()
+	} else {
+		parkConn(c)
+	}
 	return true, err
 }
 

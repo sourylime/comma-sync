@@ -16,6 +16,9 @@ import (
 
 // mp4Duration returns an MP4's duration in seconds (0 if unknown).
 func mp4Duration(path string) float64 {
+	if v, ok := readVideoFacts(path); ok {
+		return v.dur
+	}
 	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
 		"-of", "default=nk=1:nw=1", path).Output()
 	if err != nil {

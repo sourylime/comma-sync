@@ -21,7 +21,7 @@ import (
 var liveKeys = map[string]bool{
 	"SYNC_ORDER": true, "EXTRAS_LAST": true, "CLEAN_RAW": true,
 	"WITH_COMBINED": true, "PRIMARY_CAM": true, "SECONDARY_CAM": true, "TERTIARY_CAM": true,
-	"WITH_360": true, "VR_VIEW": true, "VR_QUALITY": true, "WITH_VERTICAL": true, "VERTICAL_DRIVER_POS": true,
+	"WITH_360": true, "VR_VIEW": true, "VR_QUALITY": true, "WITH_VERTICAL": true, "VERTICAL_DRIVER_POS": true, "EXTRAS_CODEC": true,
 }
 
 var live struct {
@@ -107,6 +107,7 @@ type plan struct {
 	allFirst   bool    // download every drive before stitching any
 	extrasLast bool    // make the extra videos once every drive's own videos are done
 	cleanRaw   bool    // delete raw chunks once everything asked for is there
+	h265       bool    // in H.265; one that is there or being made isn't made again for it
 	extras     []extra // the extra videos to make
 }
 
@@ -115,6 +116,7 @@ func currentPlan(get func(string) string) plan {
 		allFirst:   get("SYNC_ORDER") != "per-drive",
 		extrasLast: get("EXTRAS_LAST") != "0",
 		cleanRaw:   get("CLEAN_RAW") == "1",
+		h265:       wantsH265(get),
 		extras:     wantedExtras(get),
 	}
 }
@@ -158,6 +160,9 @@ func (p plan) changesFrom(old plan) []string {
 			now = "none"
 		}
 		out = append(out, "Switched: extra videos to make: "+now)
+	}
+	if p.h265 != old.h265 {
+		pick(p.h265, "Switched: extra videos from now on are H.265", "Switched: extra videos from now on are H.264")
 	}
 	if p.cleanRaw != old.cleanRaw {
 		pick(p.cleanRaw, "Switched: raw chunks are deleted once a drive's videos are checked",

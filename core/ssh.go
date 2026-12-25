@@ -165,7 +165,7 @@ func isAuthFailure(err error) bool {
 
 // connInfo is what one connection learned during its handshake: which of our keys the
 // comma accepted, and the host key it presented.
-type connInfo struct{ keyFP, hostFP string }
+type connInfo struct{ keyFP, hostFP, addr string }
 
 var connInfos sync.Map // *ssh.Client -> connInfo
 
@@ -207,13 +207,33 @@ func noteRefused(hostFP string) {
 	writeCacheJSON(refusedCacheName, m)
 }
 
+func hostAddr(host string, port int) string { return net.JoinHostPort(host, fmt.Sprint(port)) }
+
+// signWait is how long signing with a key may take: the agent can ask for a fingerprint or a
+// click first.
+const signWait = time.Minute
+
+// dialSigners gives the connection timeout, and then the login after it timeout as well.
+// ssh.Dial leaves the login unlimited, so one device on the network that accepts a connection
+// and never says a word used to hold everything up.
 func dialSigners(host string, port int, timeout time.Duration, signers []ssh.Signer, scan bool) (*ssh.Client, error) {
+	addr := hostAddr(host, port)
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	conn.SetDeadline(time.Now().Add(timeout))
 	var mu sync.Mutex
-	var info connInfo
+	info := connInfo{addr: addr}
 	wrapped := make([]ssh.Signer, len(signers))
 	for i, s := range signers {
 		fp := ssh.FingerprintSHA256(s.PublicKey())
-		wrapped[i] = recordingSigner(s, func() { mu.Lock(); info.keyFP = fp; mu.Unlock() })
+		wrapped[i] = recordingSigner(s, func() {
+			mu.Lock()
+			info.keyFP = fp
+			mu.Unlock()
+			conn.SetDeadline(time.Now().Add(signWait + timeout))
+		})
 	}
 	cfg := &ssh.ClientConfig{
 		User: remoteUser,
@@ -229,20 +249,28 @@ func dialSigners(host string, port int, timeout time.Duration, signers []ssh.Sig
 			}
 			return nil
 		},
-		Timeout: timeout,
 	}
-	c, err := ssh.Dial("tcp", net.JoinHostPort(host, fmt.Sprint(port)), cfg)
+	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err == nil {
+		conn.SetDeadline(time.Time{}) // from here on, linkMonitor watches the transfers
+		c := ssh.NewClient(sc, chans, reqs)
 		mu.Lock()
 		connInfos.Store(c, info)
 		mu.Unlock()
-	} else if scan && isAuthFailure(err) {
+		return c, nil
+	}
+	conn.Close()
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return nil, fmt.Errorf("it took the connection but never answered (%w)", os.ErrDeadlineExceeded)
+	}
+	if scan && isAuthFailure(err) {
 		mu.Lock()
 		fp := info.hostFP
 		mu.Unlock()
 		noteRefused(fp)
 	}
-	return c, err
+	return nil, err
 }
 
 // recordingSigner wraps a key so the handshake reveals which one the server accepted:
@@ -416,7 +444,7 @@ func keepVerified(host string, port int, c *ssh.Client) {
 	if verifiedClient != nil && verifiedClient != c {
 		verifiedClient.Close()
 	}
-	verifiedClient, verifiedAddr = c, net.JoinHostPort(host, fmt.Sprint(port))
+	verifiedClient, verifiedAddr = c, hostAddr(host, port)
 }
 
 // takeVerified hands over the kept connection if it is for this address. Ownership moves
@@ -424,7 +452,7 @@ func keepVerified(host string, port int, c *ssh.Client) {
 func takeVerified(host string, port int) *ssh.Client {
 	verifiedMu.Lock()
 	defer verifiedMu.Unlock()
-	if verifiedClient == nil || verifiedAddr != net.JoinHostPort(host, fmt.Sprint(port)) {
+	if verifiedClient == nil || verifiedAddr != hostAddr(host, port) {
 		return nil
 	}
 	c := verifiedClient
