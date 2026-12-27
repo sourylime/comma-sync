@@ -3,19 +3,23 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,119 +45,179 @@ func mapStreets() bool { return os.Getenv("MAP_STREETS") != "0" }
 
 type tileID struct{ z, x, y int }
 
-var mapHTTP = &http.Client{Timeout: 15 * time.Second}
+// A connection that can't be made is given up on early; one that works may be slow, as the
+// comma's videos can be coming over the same Wi-Fi.
+var mapHTTP = &http.Client{Timeout: time.Minute, Transport: &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 20 * time.Second,
+	ForceAttemptHTTP2:     true,
+}}
 
-func mapGet(url string) ([]byte, error) {
-	req, err := http.NewRequest("GET", url, nil)
+// How often a request is made before it counts as failed, and the wait after the first time
+// (then twice that, and so on). One dropped connection must not cost a map its streets.
+var (
+	mapTries = 4
+	mapWait  = time.Second
+)
+
+// mapGet fetches from the map service and hands what came to use, which says whether it is
+// any good.
+func mapGet(ctx context.Context, url string, use func([]byte) error) error {
+	for try := 1; ; try++ {
+		b, again, err := mapAsk(ctx, url)
+		if err == nil {
+			err, again = use(b), true
+		}
+		if err == nil || !again || try >= mapTries || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(mapWait << (try - 1)):
+		}
+	}
+}
+
+// mapAsk makes one request. again: it may work when asked again.
+func mapAsk(ctx context.Context, address string) (b []byte, again bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("User-Agent", mapAgent)
 	resp, err := mapHTTP.Do(req)
 	if err != nil {
-		return nil, err
+		// Without the address: it says roughly where the drive was, and logs get shared.
+		if e := (*url.Error)(nil); errors.As(err, &e) {
+			err = e.Err
+		}
+		return nil, true, fmt.Errorf("the map service couldn't be reached: %w", err)
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNoContent, http.StatusNotFound:
-		return nil, nil // nothing there: open sea
+	switch c := resp.StatusCode; {
+	case c == http.StatusOK:
+	case c == http.StatusNoContent, c == http.StatusNotFound:
+		return nil, false, nil // nothing there
 	default:
-		return nil, fmt.Errorf("the map service answered %d", resp.StatusCode)
+		return nil, c == http.StatusTooManyRequests || c == http.StatusRequestTimeout || c >= 500, fmt.Errorf("the map service answered %d", c)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, mapTileSize+1))
-	if err == nil && len(b) > mapTileSize {
-		err = errors.New("the map service sent too much")
+	b, err = io.ReadAll(io.LimitReader(resp.Body, mapTileSize+1))
+	if err != nil {
+		return nil, true, fmt.Errorf("the map service stopped answering: %w", err)
 	}
-	return b, err
+	if len(b) > mapTileSize {
+		return nil, false, errors.New("the map service sent too much")
+	}
+	return b, false, nil
 }
 
 func mapCacheDir() string { return filepath.Join(cacheDir(), "maptiles") }
 
 // mapTileURL is the address the tiles are at now, with {z}, {x} and {y} in it. It changes
 // with every week's new map; a day-old answer is still good.
-func mapTileURL() (string, error) {
+func mapTileURL(ctx context.Context) (string, error) {
 	saved := filepath.Join(mapCacheDir(), "source.json")
-	var src struct {
-		Tiles []string `json:"tiles"`
+	at := func(b []byte) (string, error) {
+		var src struct {
+			Tiles []string `json:"tiles"`
+		}
+		if json.Unmarshal(b, &src) != nil || len(src.Tiles) == 0 || !strings.Contains(src.Tiles[0], "{z}") {
+			return "", errors.New("the map service gave an answer that makes no sense")
+		}
+		return src.Tiles[0], nil
 	}
 	if fi, err := os.Stat(saved); err == nil && time.Since(fi.ModTime()) < 24*time.Hour {
-		if b, err := os.ReadFile(saved); err == nil && json.Unmarshal(b, &src) == nil && len(src.Tiles) > 0 {
-			return src.Tiles[0], nil
+		if b, err := os.ReadFile(saved); err == nil {
+			if tiles, err := at(b); err == nil {
+				return tiles, nil
+			}
 		}
 	}
-	b, err := mapGet(mapSource)
-	if err != nil {
-		return "", err
-	}
-	if json.Unmarshal(b, &src) != nil || len(src.Tiles) == 0 || !strings.Contains(src.Tiles[0], "{z}") {
-		return "", errors.New("the map service gave an answer that makes no sense")
-	}
-	if os.MkdirAll(mapCacheDir(), 0o700) == nil {
-		_ = os.WriteFile(saved, b, 0o600)
-	}
-	return src.Tiles[0], nil
+	var tiles string
+	err := mapGet(ctx, mapSource, func(b []byte) (err error) {
+		if tiles, err = at(b); err == nil {
+			keepMapFile(saved, b)
+		}
+		return err
+	})
+	return tiles, err
 }
 
-// fetchTiles returns the given tiles, from the cache where it has them.
+// keepMapFile saves something for next time. A map can be drawn without that.
+func keepMapFile(path string, b []byte) {
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+		_ = os.WriteFile(path, b, 0o600)
+	}
+}
+
+// fetchTiles returns the given tiles, from the cache where it has them. What did come is kept
+// even when the rest doesn't, so the next try has less to fetch.
 func fetchTiles(ids []tileID) (map[tileID]*mapTile, error) {
 	dir := mapCacheDir()
 	name := func(id tileID) string {
 		return filepath.Join(dir, fmt.Sprintf("%d-%d-%d.pbf", id.z, id.x, id.y))
 	}
-	raw := make([][]byte, len(ids))
+	tiles := make([]*mapTile, len(ids))
 	var missing []int
 	for i, id := range ids {
-		if fi, err := os.Stat(name(id)); err == nil && time.Since(fi.ModTime()) < mapTileDays*24*time.Hour {
+		if fi, err := os.Stat(name(id)); err == nil && fi.Size() > 0 && time.Since(fi.ModTime()) < mapTileDays*24*time.Hour {
 			if b, err := os.ReadFile(name(id)); err == nil {
-				raw[i] = b
-				continue
+				if tiles[i], err = readTile(b); err == nil {
+					continue
+				}
 			}
 		}
 		missing = append(missing, i)
 	}
+	var empty atomic.Int32
 	if len(missing) > 0 {
-		url, err := mapTileURL()
+		ctx, stop := context.WithCancelCause(context.Background())
+		defer stop(nil)
+		from, err := mapTileURL(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		errs := make([]error, len(missing))
 		slots := make(chan struct{}, 4)
 		var wg sync.WaitGroup
-		for n, i := range missing {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for _, i := range missing {
+			wg.Go(func() {
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				id := ids[i]
 				at := strings.NewReplacer("{z}", strconv.Itoa(id.z), "{x}", strconv.Itoa(id.x), "{y}", strconv.Itoa(id.y))
-				b, err := mapGet(at.Replace(url))
+				err := mapGet(ctx, at.Replace(from), func(b []byte) (err error) {
+					if tiles[i], err = readTile(b); err != nil {
+						return fmt.Errorf("a piece of the map can't be read: %w", err)
+					}
+					if len(b) == 0 {
+						empty.Add(1)
+					} else {
+						keepMapFile(name(id), b)
+					}
+					return nil
+				})
 				if err != nil {
-					errs[n] = err
-					return
+					stop(err) // the others needn't go on trying
 				}
-				raw[i] = b
-				_ = os.WriteFile(name(id), b, 0o600)
-			}()
+			})
 		}
 		wg.Wait()
-		if err := errors.Join(errs...); err != nil {
+		trimMapCache(dir)
+		err = context.Cause(ctx)
+		if err == nil && int(empty.Load()) == len(ids) { // even open sea isn't nothing at all
+			err = errors.New("the map service has no map of this area")
+		}
+		if err != nil {
+			os.Remove(filepath.Join(dir, "source.json")) // in case the tiles have moved
 			return nil, err
 		}
-		trimMapCache(dir)
 	}
 	out := map[tileID]*mapTile{}
 	for i, id := range ids {
-		t, err := readTile(raw[i])
-		if err != nil {
-			os.Remove(name(id))
-			return nil, fmt.Errorf("a piece of the map can't be read: %w", err)
-		}
-		out[id] = t
+		out[id] = tiles[i]
 	}
 	return out, nil
 }

@@ -127,8 +127,8 @@ Tick these in the main window, before or during a sync.
 On Windows and Linux, an NVIDIA graphics card makes them when it can. If you have more than one
 card, choose which under **Settings → Outputs**.
 
-They can also be made later, even for drives that are long gone from the comma, as long as you
-still have their normal videos.
+They can also be made later from the normal videos you already have, without downloading anything
+again. That works even for drives that are long gone from the comma.
 
 Once you tick one, an **Individual videos first** switch appears below them. It makes every
 drive's normal videos before any of these, so you can start watching sooner. Turn it off to finish
@@ -168,6 +168,9 @@ Turn them on under **Settings → Outputs**. Each drive gets a map as a PDF, lig
 and a `.gpx` file with the exact track for mapping apps. The streets come from
 [OpenFreeMap](https://openfreemap.org), which sees the area it's asked for but never your track.
 You can turn the streets off too.
+
+Maps made by an older version can have the wrong start or end. To make them again, click **Index
+Drives**, select the drives, and click **Redo Maps**. The drives have to be on the comma still.
 
 ## Updates
 

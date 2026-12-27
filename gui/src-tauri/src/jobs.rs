@@ -11,7 +11,7 @@ use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::system::{browse_path, logs_dir, quiet};
+use crate::system::{browse_path, is_stamp, logs_dir, quiet, thumbs_dir};
 
 #[derive(Default)]
 pub struct Jobs {
@@ -441,6 +441,27 @@ async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
+/// Fetch stills of drives that are only on the comma, as (drive, name), into the folder the
+/// other thumbnails are kept in. `lines` gets the name of each as it comes in.
+#[tauri::command]
+pub async fn comma_pictures(app: AppHandle, opts: Opts, want: Vec<(String, String)>, lines: Channel<String>) -> Result<(), String> {
+    off_main(move || {
+        let dir = thumbs_dir(&app).ok_or("there is no cache folder")?;
+        let missing = want.iter().filter(|(_, stamp)| is_stamp(stamp) && !dir.join(format!("{stamp}.jpg")).exists());
+        let args: Vec<String> = missing.map(|(route, stamp)| format!("{route}={stamp}")).collect();
+        if args.is_empty() {
+            return Ok(());
+        }
+        ask_core(core_with(&opts, &["pictures"]).arg(&dir).args(args), |l| {
+            let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_default();
+            if let (Some("picture"), Some(name)) = (v["type"].as_str(), v["message"].as_str()) {
+                let _ = lines.send(name.into());
+            }
+        })
+    })
+    .await?
+}
+
 /// Whether the comma is on the network: its last address and its name, never a sweep.
 #[tauri::command]
 pub async fn comma_here(output: String, address: String) -> Result<bool, String> {
@@ -459,6 +480,23 @@ pub async fn nvidia_cards() -> Result<serde_json::Value, String> {
     off_main(|| {
         let out = core(&["gpu", "--json"]).output().map_err(|e| e.to_string())?;
         serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+/// Which format this computer makes the extra videos in faster: "h264" or "h265". The core
+/// measures it the first time, which takes a few seconds, and answers on its last line.
+#[tauri::command]
+pub async fn video_format(card: String) -> Result<String, String> {
+    off_main(move || {
+        let mut cmd = core(&["video-format", "--json"]);
+        if !card.is_empty() {
+            cmd.env("NVENC_GPU", &card);
+        }
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or("")).map_err(|e| e.to_string())?;
+        Ok(last["best"].as_str().unwrap_or("").to_string())
     })
     .await?
 }
@@ -503,9 +541,10 @@ fn what_went_wrong(stderr: &str) -> String {
 }
 
 /// Open the map of where a drive went, drawn first for a drive that has none yet. With a
-/// light and a dark one, the one that goes with how the app looks now.
+/// light and a dark one, the one that goes with how the app looks now. Returns why the streets
+/// that should be on it aren't.
 #[tauri::command]
-pub async fn open_trip_map(output: String, stamp: String, streets: bool, style: String, dark: bool) -> Result<(), String> {
+pub async fn open_trip_map(output: String, stamp: String, streets: bool, style: String, dark: bool) -> Result<Option<String>, String> {
     off_main(move || {
         let mut said = String::new();
         ask_core(
@@ -518,7 +557,7 @@ pub async fn open_trip_map(output: String, stamp: String, streets: bool, style: 
         let v: serde_json::Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
         let file = v["dark"].as_str().filter(|_| dark).or(v["file"].as_str());
         browse_path(Path::new(file.ok_or("it has no map")?));
-        Ok(())
+        Ok(v["noStreets"].as_str().map(String::from))
     })
     .await?
 }

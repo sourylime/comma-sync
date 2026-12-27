@@ -181,6 +181,7 @@ func cmdSync() error {
 		return localPending(slices.Concat(w.toStitch, w.stitching), true)
 	}
 	w.do()
+	mendMaps()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
 }
@@ -235,12 +236,14 @@ func cmdBatch(routes []string) error {
 		}
 		routes = todo
 		if len(routes) == 0 {
+			mendMaps()
 			emit(ProgressEvent{Type: "done", Message: "Nothing to do — every drive given is already synced."})
 			return nil
 		}
 	}
 
-	w := &syncRun{toDownload: routes}
+	w := &syncRun{toDownload: routes, finished: map[string]string{}}
+	w.reuse = func(r string) string { return reuseFinished(r, host, port) }
 	w.download = func(r string) (bool, error) {
 		here := localRouteLooksComplete(r)
 		var checkErr error
@@ -275,6 +278,7 @@ func cmdBatch(routes []string) error {
 		logf("==> Downloading all %d drives first; stitching starts after the transfers.", len(routes))
 	}
 	w.do()
+	mendMaps()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
 }
@@ -317,6 +321,13 @@ func cmdRestitch(route string) error {
 
 	if host, port, cleanup, err := target(); err == nil {
 		defer cleanup()
+		if stamp := reuseFinished(route, host, port); stamp != "" {
+			beginPlan(1, 0)
+			w := &syncRun{toStitch: []string{route}, finished: map[string]string{route: stamp}}
+			w.do()
+			emit(ProgressEvent{Type: "done", Message: "Done. Output in: " + rootDir()})
+			return nil
+		}
 		logf("==> Checking %s against the comma…", route)
 		if onDev, e := fetchFromComma(route, host, port); onDev && e != nil && !localRouteLooksComplete(route) {
 			return fmt.Errorf("couldn't finish downloading %s from the comma: %w", route, e)

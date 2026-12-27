@@ -73,7 +73,7 @@ struct Drive: Identifiable, Codable, Equatable {
     let sizeKB: Int
     let segments: Int
     let location: String
-    let synced: Bool?
+    var synced: Bool?
     let cameraSizesKB: [String: Int]?
     let deleteSoon: Bool?
     let trip: Trip?
@@ -310,6 +310,7 @@ final class AppModel: ObservableObject {
 
     private var scanProc: Process? = nil
     private var scanGeneration = 0
+    private var fetchingPictures = false
     private let netPrimer = LocalNetworkPrimer()
     private var ud: UserDefaults { .standard }
 
@@ -434,7 +435,7 @@ final class AppModel: ObservableObject {
         env["WITH_360"] = (ud.bool(forKey: "with360") && view.possible(cams)) ? "1" : "0"
         env["VR_VIEW"] = view.rawValue
         env["VR_QUALITY"] = ud.string(forKey: "vrQuality") ?? "best"
-        env["EXTRAS_CODEC"] = ud.string(forKey: "extrasCodec") ?? "h264"
+        env["EXTRAS_CODEC"] = ud.string(forKey: "extrasCodec") ?? "auto"
         env["WITH_VERTICAL"] = (ud.bool(forKey: "withVertical") && canVertical) ? "1" : "0"
         env["VERTICAL_DRIVER_POS"] = ud.string(forKey: "verticalDriverPos") ?? "bottom"
         // With other cameras chosen for the next sync, the roles may be for those.
@@ -547,10 +548,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // New trip maps for finished drives, from the logs the comma still has of them.
+    func redoMaps(_ routes: [String]) {
+        guard !routes.isEmpty, !runner.isRunning else { return }
+        if let p = startProblem() { alert = AppAlert(title: "Can't start yet", message: p); return }
+        runner.start(args: ["maps"] + routes, routes: routes, env: engineEnv(),
+                     onFinish: { [weak self] in self?.afterRun() })
+    }
+
     private func afterRun() {
         folders.recheck()
         thumbs.forgetMissing()
-        refreshDrives()
+        if reloadsOnOpen { refreshDrives() } else { markSynced(runner.doneRoutes) }
         if let m = runner.busyMessage { alert = AppAlert(title: "Already syncing", message: m) }
     }
 
@@ -560,6 +569,44 @@ final class AppModel: ObservableObject {
         guard let data = ud.data(forKey: "cachedDrives"),
               let d = try? JSONDecoder().decode([Drive].self, from: data) else { return [] }
         return d
+    }
+
+    private func saveDrives(_ ds: [Drive]) {
+        guard let data = try? JSONEncoder().encode(ds) else { return }
+        ud.set(data, forKey: "cachedDrives")
+        ud.set(folderPair, forKey: "cachedDrivesFrom")
+        ud.set(index.lastIndexed, forKey: "cachedDrivesAt")
+        ud.set(index.offline, forKey: "cachedDrivesOffline")
+    }
+
+    private var folderPair: String { outputDir + "\n" + chunksDir }
+    // Settings ▸ Display: scan each time the drives window opens, or only when asked to.
+    private var reloadsOnOpen: Bool { (ud.object(forKey: "indexOnOpen") as? Bool) ?? true }
+
+    // The drives window was opened, or brought forward by a button that opens it.
+    func drivesOpened() {
+        guard !index.loading else { return }
+        if reloadsOnOpen || !showSavedDrives() { refreshDrives() }
+    }
+
+    // The last list, if it's of the folders in use now.
+    private func showSavedDrives() -> Bool {
+        guard ud.string(forKey: "cachedDrivesFrom") == folderPair else { return false }
+        if index.drives.isEmpty { index.drives = loadCachedDrives() }
+        if index.lastIndexed == nil { // when it was made, in an earlier session
+            index.lastIndexed = ud.object(forKey: "cachedDrivesAt") as? Date
+            index.offline = ud.bool(forKey: "cachedDrivesOffline")
+        }
+        return !index.drives.isEmpty
+    }
+
+    // Without a scan after a run, the list still has to know what the run did.
+    private func markSynced(_ routes: Set<String>) {
+        guard !index.loading, showSavedDrives() else { return }
+        var ds = index.drives
+        for i in ds.indices where routes.contains(ds[i].route) && !ds[i].stitchedOnly { ds[i].synced = true }
+        index.drives = ds
+        saveDrives(ds)
     }
 
     // searchNew also looks on networks the comma has never been found on.
@@ -575,7 +622,7 @@ final class AppModel: ObservableObject {
         index.checkingComma = false
         index.progress = nil
         index.folderDuration = nil
-        let root = outputDir, chunks = chunksDir, comma = commaEnv
+        let root = outputDir, chunks = chunksDir, comma = commaEnv, scanned = folderPair
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let r = Self.runIndex(core: Paths.core, root: root, chunks: chunks, comma: comma, searchNew: searchNew, onStart: { p in
                 DispatchQueue.main.async { if generation == self?.scanGeneration { self?.scanProc = p } }
@@ -622,9 +669,21 @@ final class AppModel: ObservableObject {
                     merged.sort { $0.stamp > $1.stamp }
                 }
                 self.index.drives = merged
-                if let data = try? JSONEncoder().encode(merged) { self.ud.set(data, forKey: "cachedDrives") }
+                if scanned == self.folderPair { self.saveDrives(merged) }
+                if r.reached { self.fetchPictures(merged) }
             }
         }
+    }
+
+    // Small stills of the drives that are only on the comma. They come in after the list, so
+    // it isn't held up, and each is fetched once.
+    private func fetchPictures(_ ds: [Drive]) {
+        let want = ds.filter { $0.onDevice && !$0.alreadySynced && !thumbs.has($0) }
+        guard !want.isEmpty, !fetchingPictures else { return }
+        fetchingPictures = true
+        runCore(["pictures", thumbs.dir.path] + want.map { "\($0.route)=\($0.stamp)" }, env: commaEnv.merging(["ROOT": outputDir]) { $1 },
+                onEvent: { [weak self] ev in if ev.type == "picture", let name = ev.message { self?.thumbs.arrived(name) } },
+                done: { [weak self] _, _, _ in self?.fetchingPictures = false })
     }
 
     struct IndexResult { let drives: [Drive]; let diag: String; let took: Double; let why: String; let comma: CommaStorage?
@@ -942,7 +1001,7 @@ final class AppModel: ObservableObject {
     // Opens the picture of where a drive went, drawing it first for a drive that has none yet.
     func openTripMap(_ d: Drive) {
         runCore(["tripmap", d.stamp], env: mapEnv.merging(["ROOT": outputDir]) { $1 }) { [weak self] ok, out, err in
-            struct M: Decodable { let file: String; let dark: String? }
+            struct M: Decodable { let file: String; let dark: String?; let noStreets: String? }
             guard ok, let m = try? JSONDecoder().decode(M.self, from: Data(out.utf8)) else {
                 self?.alert = AppAlert(title: "The trip map couldn't be opened", message: err.prefix(1).uppercased() + err.dropFirst() + ".")
                 return
@@ -950,6 +1009,10 @@ final class AppModel: ObservableObject {
             // With a light and a dark one, the one that goes with how the app looks now.
             let darkNow = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             NSWorkspace.shared.open(URL(fileURLWithPath: darkNow ? m.dark ?? m.file : m.file))
+            if let why = m.noStreets {
+                self?.alert = AppAlert(title: "This map has no streets yet",
+                                       message: "They couldn't be fetched: \(why). Comma Sync tries again when you next open the map from here, and at the end of the next sync.")
+            }
         }
     }
 
@@ -1133,7 +1196,7 @@ final class ThumbnailStore: ObservableObject {
     private var failed: Set<String> = []
     private let queue = DispatchQueue(label: "commasync.thumbs", attributes: .concurrent)
     private let limit = DispatchSemaphore(value: 2)
-    private var dir: URL { Paths.cachesDir.appendingPathComponent("thumbs") }
+    var dir: URL { Paths.cachesDir.appendingPathComponent("thumbs") }
 
     func image(for d: Drive, outputDir: String) -> NSImage? {
         if let i = images[d.stamp] { return i }
@@ -1143,9 +1206,17 @@ final class ThumbnailStore: ObservableObject {
 
     func forgetMissing() { failed.removeAll() }
 
+    func has(_ d: Drive) -> Bool {
+        images[d.stamp] != nil || FileManager.default.fileExists(atPath: dir.appendingPathComponent(d.stamp + ".jpg").path)
+    }
+    // A picture was put in the folder (of a drive on the comma).
+    func arrived(_ key: String) {
+        if let i = NSImage(contentsOf: dir.appendingPathComponent(key + ".jpg")) { images[key] = i }
+    }
+
     private func load(_ d: Drive, outputDir: String) {
         let key = d.stamp
-        guard !inFlight.contains(key), !failed.contains(key), d.alreadySynced || d.stitchedOnly else { return }
+        guard !inFlight.contains(key), !failed.contains(key) else { return }
         inFlight.insert(key)
         let cache = dir.appendingPathComponent(key + ".jpg")
         let folder = URL(fileURLWithPath: outputDir).appendingPathComponent(key)

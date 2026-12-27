@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,11 @@ func init() { keychainLoader = func() {} }
 // The socket lives in a short /tmp path: unix socket paths are limited to ~104 bytes.
 func serveAgent(t *testing.T, keys ...ed25519.PrivateKey) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "ag")
+	tmp := "/tmp"
+	if runtime.GOOS == "windows" {
+		tmp = ""
+	}
+	dir, err := os.MkdirTemp(tmp, "ag")
 	if err != nil {
 		t.Fatal(err)
 	}

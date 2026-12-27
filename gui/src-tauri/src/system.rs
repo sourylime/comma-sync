@@ -76,7 +76,7 @@ pub fn open_url(url: String) -> Result<(), String> {
 }
 
 /// A drive's name is also its folder's: anything that could lead elsewhere is refused.
-fn is_stamp(s: &str) -> bool {
+pub fn is_stamp(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
@@ -115,10 +115,10 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
-/// Where ffmpeg, ffprobe and zstd are; null for one that isn't installed.
+/// Where ffmpeg and ffprobe are; null for one that isn't installed.
 #[tauri::command]
 pub fn tools() -> serde_json::Value {
-    serde_json::json!({ "ffmpeg": find_tool("ffmpeg"), "ffprobe": find_tool("ffprobe"), "zstd": find_tool("zstd") })
+    serde_json::json!({ "ffmpeg": find_tool("ffmpeg"), "ffprobe": find_tool("ffprobe") })
 }
 
 // ---- thumbnails ----------------------------------------------------------------
@@ -139,13 +139,17 @@ impl Turns {
     }
 }
 
+pub fn thumbs_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_cache_dir().ok().map(|d| d.join("thumbs"))
+}
+
 /// A still from a drive's video (JPEG bytes), made once with ffmpeg and kept in this app's
 /// cache folder, never the footage drive. Empty if there is none to be had.
 #[tauri::command]
 pub async fn thumbnail(app: AppHandle, output: String, stamp: String) -> tauri::ipc::Response {
-    let dir = app.path().app_cache_dir().map(|d| d.join("thumbs"));
+    let dir = thumbs_dir(&app);
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let dir = dir.ok()?;
+        let dir = dir?;
         if !is_stamp(&stamp) {
             return None;
         }

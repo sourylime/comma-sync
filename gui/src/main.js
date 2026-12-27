@@ -29,7 +29,7 @@ let run = blank();
 let byItself = false; // the run under way is an automatic sync
 
 const counter = () => (run.total && run.index
-  ? `${run.phase === "extras" ? "Extra videos · drive" : "Drive"} ${run.index}/${run.total}` : "");
+  ? `${run.phase === "extras" ? "Extra video" : "Drive"} ${run.index}/${run.total}` : "");
 // While everything downloads first nothing is stitched yet, so "0 done" would read as stuck.
 function tally() {
   if (run.phase === "download") return `${run.transferred.size} transferred`;
@@ -245,7 +245,6 @@ function drawRun() {
   const on = run.running;
   show("stopBtn", on);
   $("stopBtn").disabled = run.stopping;
-  $("indexBtn").classList.toggle("primary", !on);
   show("progress", on);
   if (on) {
     $("batchLine").textContent = counter() ? `${counter()} · ${tally()}` : run.total > 1 ? `${run.total} drives` : "";

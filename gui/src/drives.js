@@ -41,8 +41,9 @@ function loadCache() {
     return Array.isArray(v?.drives) ? v : { drives: [] };
   } catch { return { drives: [] }; }
 }
+const folders = () => get("out") + "\n" + chunksDir();
 function saveCache() {
-  try { localStorage.setItem(CACHE, JSON.stringify({ at: Date.now(), drives, comma: ix.comma })); } catch { /* full: it just isn't kept */ }
+  try { localStorage.setItem(CACHE, JSON.stringify({ at: +ix.at, from: folders(), drives, comma: ix.comma, offline: ix.offline })); } catch { /* full: it just isn't kept */ }
 }
 // Drives last seen on the comma stay in the list while the comma can't be asked.
 function withRemembered(list) {
@@ -102,6 +103,7 @@ async function scan(searchNew = false) {
       saveCache();
     }
     draw();
+    if (!ix.offline) fetchPictures();
   };
   try {
     await invoke("scan_drives", { opts: opts(), searchNew, when: stampNow(), lines });
@@ -143,7 +145,8 @@ function headText() {
   }
   if (!drives.length) return ""; // the middle of the window says why
   if (ix.diag) return ix.diag;
-  const at = ix.at ? `${checked} at ${pad(ix.at.getHours())}:${pad(ix.at.getMinutes())}:${pad(ix.at.getSeconds())}` : "";
+  const at = ix.at ? `${checked} at ${pad(ix.at.getHours())}:${pad(ix.at.getMinutes())}` + (ix.at.toDateString() === new Date().toDateString()
+    ? `:${pad(ix.at.getSeconds())}` : ` on ${ix.at.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`) : "";
   return count + (ix.offline ? ` · ${commaShort()}` : " — on this computer and still on the comma") + at;
 }
 
@@ -230,7 +233,8 @@ function makeRow(d) {
   });
   row.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); }); // don't select text
   rows.set(d.route, { d, row, box, thumb, status, shows: "" });
-  if (d.synced || videosOnly(d)) thumbs.observe(thumb), thumb.dataset.stamp = d.stamp;
+  thumb.dataset.stamp = d.stamp;
+  thumbs.observe(thumb);
   return row;
 }
 
@@ -337,8 +341,9 @@ function iconButton(name, why, go) {
 }
 const reveal = (d) => invoke("reveal_drive", { output: get("out"), chunks: chunksDir(), stamp: d.stamp });
 async function openMap(d) {
-  await invoke("open_trip_map", { output: get("out"), stamp: d.stamp, streets: get("mapStreets"), style: get("mapStyle"), dark: darkNow() })
+  const noStreets = await invoke("open_trip_map", { output: get("out"), stamp: d.stamp, streets: get("mapStreets"), style: get("mapStyle"), dark: darkNow() })
     .catch((e) => { const why = String(e); say("The trip map couldn't be opened", why[0].toUpperCase() + why.slice(1) + "."); });
+  if (noStreets) say("This map has no streets yet", `They couldn't be fetched: ${noStreets}. Comma Sync tries again when you next open the map from here, and at the end of the next sync.`);
 }
 function idleStatus(d, done, failed) {
   const out = [];
@@ -381,6 +386,21 @@ async function drawThumb(box) {
   img.src = src;
   box.replaceChildren(img);
 }
+// Small stills of the drives that are only on the comma. They come in after the list, so it
+// isn't held up, and each is fetched once.
+let fetching = false;
+async function fetchPictures() {
+  if (fetching) return;
+  fetching = true;
+  const lines = new Channel();
+  lines.onmessage = (stamp) => {
+    pictures.delete(stamp);
+    for (const r of rows.values()) if (r.d.stamp === stamp) drawThumb(r.thumb);
+  };
+  const want = drives.filter((d) => onComma(d) && !d.synced).map((d) => [d.route, d.stamp]);
+  await invoke("comma_pictures", { opts: opts(), want, lines }).catch(() => {}); // they just stay without
+  fetching = false;
+}
 async function forgetMissingThumbs() {
   for (const [stamp, p] of pictures) if (!(await p)) pictures.delete(stamp);
 }
@@ -411,11 +431,18 @@ function drawFoot() {
     ? `Downloads ${toGet} of the selected drives from the comma and re-stitches the other ${sel.length - toGet}, which are already here, in the sync order.`
     : "Downloads the selected drives that are still on the comma and re-stitches the ones already here, in the sync order.";
   $("selBtn").disabled = !sel.length || !!run.blocked;
+  const maps = canRedoMaps(sel).length;
+  $("mapsBtn").textContent = `Redo Maps (${maps})`;
+  $("mapsBtn").disabled = !!run.blocked;
+  show("mapsBtn", maps);
   $("allBtn").textContent = `Download All (${all})`;
   $("allBtn").disabled = !all || !!run.blocked;
   show("selBtn", any);
   show("allBtn", any);
 }
+
+// Finished drives whose GPS logs the comma still has.
+const canRedoMaps = (list) => list.filter((d) => d.synced && onComma(d));
 
 // ---- starting work -------------------------------------------------------------
 async function begin(args, routes) {
@@ -444,6 +471,10 @@ function process(list, skipSynced) {
 $("syncBtn").append(""); // its words, after the drawing
 $("syncBtn").onclick = syncNew;
 $("selBtn").onclick = () => process(drives.filter((d) => selected.has(d.route)), false);
+$("mapsBtn").onclick = () => {
+  const routes = canRedoMaps(drives.filter((d) => selected.has(d.route))).map((d) => d.route);
+  begin(["maps", ...routes], routes);
+};
 $("allBtn").onclick = () => process(downloadable(), true);
 $("stopBtn").onclick = () => emit("do", { action: "stop" });
 $("refresh").onclick = () => scan();
@@ -558,8 +589,21 @@ listen("run", (e) => {
     if (!$("order").open) syncNew();
   }
 });
-listen("run-ended", async () => { await forgetMissingThumbs(); scan(); });
-listen("drives-shown", () => { if (!ix.loading) scan(); });
+listen("run-ended", async () => {
+  await forgetMissingThumbs();
+  if (get("indexOnOpen")) { scan(); return; }
+  // Without a scan, the list still has to know what the run did.
+  const done = new Set(run.done);
+  for (const d of drives) if (done.has(d.route) && !videosOnly(d)) d.synced = true;
+  saveCache();
+  draw();
+});
+// Opened: scan, or show the last list if that's what is wanted and it's of these folders.
+function opened() {
+  if (ix.loading) return;
+  if (get("indexOnOpen") || !drives.length || loadCache().from !== folders()) scan(); else draw();
+}
+listen("drives-shown", opened);
 onSetting((k) => {
   if (k === "out" || k === "chunks") { pictures.clear(); scan(); }
   else if (k === "syncOrder") drawFoot();
@@ -578,5 +622,7 @@ addEventListener("keydown", (e) => {
 const last = loadCache();
 drives = last.drives.sort(newestFirst);
 ix.comma = last.comma || null;
+if (last.at) ix.at = new Date(last.at);
+ix.offline = !!last.offline;
 emit("hello");
-scan();
+opened();

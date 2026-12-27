@@ -154,16 +154,16 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 if runner.isRunning {
-                    Button { openWindow(id: "drives") } label: {
+                    Button { openWindow(id: "drives"); model.drivesOpened() } label: {
                         Label("Index Drives", systemImage: "list.bullet.rectangle").frame(maxWidth: .infinity)
                     }
-                    .controlSize(.large)
+                    .controlSize(.large).buttonStyle(.borderedProminent)
                     Button(role: .destructive) { runner.cancel() } label: {
                         Label("Stop", systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
                     }
                     .controlSize(.large).buttonStyle(.borderedProminent).tint(.red)
                 } else {
-                    Button { openWindow(id: "drives") } label: {
+                    Button { openWindow(id: "drives"); model.drivesOpened() } label: {
                         Label("Index Drives", systemImage: "list.bullet.rectangle").frame(maxWidth: .infinity)
                     }
                     .controlSize(.large).buttonStyle(.borderedProminent).disabled(outputDir.isEmpty)

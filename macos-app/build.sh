@@ -38,9 +38,11 @@ esac
 MIN_MACOS=14.0
 
 echo "==> Building universal Go core (arm64 + x86_64)"
+# Both at once, here and below. Each is waited for by itself: a plain "wait" hides a failure.
 ( cd "$CORE"
-  GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$DIR/core-arm64" .
-  GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$DIR/core-amd64" . )
+  GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$DIR/core-arm64" . & one=$!
+  GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$DIR/core-amd64" . & two=$!
+  wait "$one"; wait "$two" )
 lipo -create -output "$DIR/comma-sync" "$DIR/core-arm64" "$DIR/core-amd64"
 rm -f "$DIR/core-arm64" "$DIR/core-amd64"
 
@@ -50,10 +52,13 @@ echo "==> Compiling the app (arm64 + x86_64, macOS $MIN_MACOS and later)"
 SWIFT_SRC=("$DIR"/*.swift)
 FRAMEWORKS=(-framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications
             -framework ServiceManagement -framework Network)
-for arch in arm64 x86_64; do
-  swiftc -parse-as-library -O -target "$arch-apple-macos$MIN_MACOS" "${SWIFT_SRC[@]}" \
-    -o "$DIR/CommaSync-$arch" "${FRAMEWORKS[@]}"
-done
+compile() {
+  swiftc -parse-as-library -O -target "$1-apple-macos$MIN_MACOS" "${SWIFT_SRC[@]}" \
+    -o "$DIR/CommaSync-$1" "${FRAMEWORKS[@]}"
+}
+compile arm64 & one=$!
+compile x86_64 & two=$!
+wait "$one"; wait "$two"
 lipo -create -output "$DIR/CommaSync" "$DIR/CommaSync-arm64" "$DIR/CommaSync-x86_64"
 rm -f "$DIR/CommaSync-arm64" "$DIR/CommaSync-x86_64"
 
@@ -83,7 +88,7 @@ mv "$DIR/comma-sync" "$APP/Contents/MacOS/comma-sync"
 chmod +x "$APP/Contents/MacOS/comma-sync"
 mv "$ICONS/icon.icns" "$APP/Contents/Resources/icon.icns"; rm -rf "$ICONS"
 
-# Optional: bundle ffmpeg and ffprobe (and zstd, for trip maps) so the app works without
+# Optional: bundle ffmpeg and ffprobe so the app works without
 # Homebrew. FFMPEG_DIR names a folder holding STATIC builds of them; the app looks in its
 # own MacOS folder before anywhere else. A build that links to anything outside the system
 # libraries (a Homebrew one does) would break on another Mac, so it's refused.
@@ -91,9 +96,9 @@ mv "$ICONS/icon.icns" "$APP/Contents/Resources/icon.icns"; rm -rf "$ICONS"
 BUNDLED_TOOLS=()
 if [ -n "${FFMPEG_DIR:-}" ]; then
   echo "==> Bundling tools from $FFMPEG_DIR"
-  for tool in ffmpeg ffprobe zstd; do
+  for tool in ffmpeg ffprobe; do
     src="$FFMPEG_DIR/$tool"
-    [ -x "$src" ] || { [ "$tool" = zstd ] && continue; echo "!! $src is missing" >&2; exit 1; }
+    [ -x "$src" ] || { echo "!! $src is missing" >&2; exit 1; }
     # Library lines are tab-indented (a universal binary adds a header per architecture).
     outside="$(otool -L "$src" | awk '/^\t/ {print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)"
     if [ -n "$outside" ]; then

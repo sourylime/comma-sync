@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -11,10 +13,11 @@ import (
 
 // extra is one of the optional videos made from a drive's individual ones.
 type extra struct {
-	kind   string // combined, 360 (and 180), vertical
-	spec   string // the kind and its arrangement: a different one is a different video
-	what   string // for people, with the arrangement
-	name   string // for people, in progress and errors
+	kind   string  // combined, 360 (and 180), vertical
+	spec   string  // the kind and its arrangement: a different one is a different video
+	what   string  // for people, with the arrangement
+	name   string  // for people, in progress and errors
+	cost   float64 // how long a second of driving takes, compared with the vertical one (measured on a Mac)
 	render func(ctx context.Context, outdir, stamp, suffix string, pg *progressGroup) error
 }
 
@@ -34,11 +37,11 @@ func wantedExtras(get func(string) string) []extra {
 			roles = append(roles, t)
 		}
 		out = append(out, extra{"combined", "combined " + strings.Join(roles, ","),
-			"combined (" + strings.Join(roles, ", ") + ")", "combined video", combineVideo})
+			"combined (" + strings.Join(roles, ", ") + ")", "combined video", 1.07, combineVideo})
 	}
 	if get("WITH_360") == "1" {
 		v, q := vrViewFor(get("VR_VIEW")), vrQualityFor(get("VR_QUALITY"))
-		out = append(out, extra{"360", "360 " + v.id + " " + q.id, v.what + " in " + q.id + " quality", v.name,
+		out = append(out, extra{"360", "360 " + v.id + " " + q.id, v.what + " in " + q.id + " quality", v.name, q.cost(),
 			func(ctx context.Context, outdir, stamp, suffix string, pg *progressGroup) error {
 				return v.render(ctx, q, outdir, stamp, suffix, pg)
 			}})
@@ -48,7 +51,7 @@ func wantedExtras(get func(string) string) []extra {
 		if get("VERTICAL_DRIVER_POS") == "top" {
 			pos = "top"
 		}
-		out = append(out, extra{"vertical", "vertical " + pos, "vertical (driver cam " + pos + ")", "vertical video", verticalVideo})
+		out = append(out, extra{"vertical", "vertical " + pos, "vertical (driver cam " + pos + ")", "vertical video", 1, verticalVideo})
 	}
 	return out
 }
@@ -60,11 +63,11 @@ var errExtraStopped = errors.New("stopped because the settings changed")
 // attempted even if another fails; failures are returned so the drive isn't marked done
 // (the error event naming the output has already gone out).
 //
-// They render AT THE SAME TIME. The Mac's media engine is the limit for each, and two
-// encodes in parallel finish sooner than one after the other: measured on a 5-minute
-// drive, vertical+combined 76 s -> 60 s and all three 140 s -> 116 s, with identical
-// quality. Each writes its own .part; one failing does not stop the others.
-// EXTRAS_PARALLEL=0 renders them one after another, as before.
+// They are made one after another, the quickest first, so that the first is there as soon as
+// it can be. Making them at the same time (EXTRAS_PARALLEL=1) keeps every one waiting for the
+// longest and gains nothing: a 45-second drive took 56 s that way with the best 360 video and
+// 50 s this way, with the vertical one ready after 3. Each writes its own .part; one failing
+// does not stop the others.
 //
 // Settings can change meanwhile. An extra that is no longer wanted is stopped, and all of
 // them are when putOff says that something else goes first now. Those come back in stopped;
@@ -73,6 +76,8 @@ func renderExtras(todo []extra, outdir, stamp, suffix string, putOff func(next p
 	if len(todo) == 0 {
 		return nil, nil
 	}
+	todo = slices.Clone(todo)
+	slices.SortStableFunc(todo, func(a, b extra) int { return cmp.Compare(a.cost, b.cost) })
 	logf("      video encoder: %s", hwEncodeLabel())
 	var pg *progressGroup
 	if len(todo) > 1 && extrasParallel() {

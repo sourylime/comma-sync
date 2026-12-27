@@ -6,6 +6,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "Comma Sync Beta",
         "width": 960,
         "height": 640,

@@ -121,8 +121,8 @@ private struct OutputSettings: View {
     @AppStorage("withTrips") private var withTrips = false
     @AppStorage("mapStreets") private var mapStreets = true
     @AppStorage("mapStyle") private var mapStyle = "light"
-    @AppStorage("extrasCodec") private var extrasCodec = "h264"
-    @State private var zstd = findTool("zstd") != nil
+    @AppStorage("extrasCodec") private var extrasCodec = "auto"
+    @State private var faster: String?
 
     var body: some View {
         Form {
@@ -141,23 +141,20 @@ private struct OutputSettings: View {
                 Toggle("Show streets on the map", isOn: $mapStreets).disabled(!withTrips)
                 Text("The streets come from OpenFreeMap, a free online map. Like any online map, it sees which area it's asked for. Your track and videos stay on this Mac. Off: the map shows the route on its own.")
                     .font(.caption).foregroundStyle(.secondary)
-                if withTrips && !zstd {
-                    Label("Reading newer comma logs needs zstd. In Terminal: brew install zstd", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
-                }
             } header: { Text("Trip maps") }
             Section {
                 Picker("Video format", selection: $extrasCodec) {
+                    Text("Automatic").tag("auto")
                     Text("H.264").tag("h264")
                     Text("H.265").tag("h265")
                 }
                 .pickerStyle(.segmented)
-                Text("H.264 plays on nearly everything. H.265 is quicker to make on a Mac, in files of the same size that look as good, but older phones, TVs and computers may not play it. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.")
+                Text("Automatic picks the one this Mac makes faster\(faster.map { ": " + $0 } ?? ""). H.264 plays on nearly everything; older phones, TVs and computers may not play H.265. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("Extra videos") }
         }
         .formStyle(.grouped)
-        .onAppear { zstd = findTool("zstd") != nil }
+        .task { faster = await fasterVideoFormat() }
     }
 }
 
@@ -167,6 +164,7 @@ private struct DisplaySettings: View {
     @AppStorage("dockProgress") private var dockProgress = true
     @AppStorage("notifyEnabled") private var notifyEnabled = true
     @AppStorage("wifiTipDismissed") private var wifiTipDismissed = false
+    @AppStorage("indexOnOpen") private var indexOnOpen = true
 
     var body: some View {
         Form {
@@ -175,6 +173,11 @@ private struct DisplaySettings: View {
                     ForEach(Appearance.allCases) { Text($0.title).tag($0.rawValue) }
                 }
                 .onChange(of: appearance) { _, _ in Appearance.apply() }
+            }
+            Section {
+                Toggle("Reload the drives each time Index Drives is opened", isOn: $indexOnOpen)
+                Text("Looks through your footage folder and at your comma again, so the list is always current. Off: the list stays as it was until you click its reload button.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Show Comma Sync in the menu bar", isOn: $showMenuBar)
@@ -202,7 +205,6 @@ private struct AboutSettings: View {
             Section {
                 LabeledContent("Version", value: appVersion)
                 LabeledContent("ffmpeg", value: findTool("ffmpeg") ?? "not installed — brew install ffmpeg")
-                LabeledContent("zstd (trip maps)", value: findTool("zstd") ?? "not installed — brew install zstd")
                 HStack {
                     Button("Show Logs") {
                         try? FileManager.default.createDirectory(at: Paths.logsDir, withIntermediateDirectories: true)

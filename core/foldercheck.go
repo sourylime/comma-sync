@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -56,7 +57,8 @@ func unchanged(memos []folderMemo, mtimes []int64) []bool {
 }
 
 // folderTimesByStat lists the folders in dir with their modification times, asking about
-// each one. Where the listing itself carries the times (Windows) that costs nothing extra.
+// each one. On Windows the listing carries times too, but NTFS brings those up to date late:
+// a video just added didn't show, so there too every folder is asked itself.
 func folderTimesByStat(dir string) (map[string]int64, error) {
 	all, err := os.ReadDir(dir)
 	if err != nil {
@@ -70,7 +72,7 @@ func folderTimesByStat(dir string) (map[string]int64, error) {
 	}
 	times := make([]int64, len(entries))
 	inParallel("", len(entries), func(i int) {
-		if fi, err := entries[i].Info(); err == nil {
+		if fi, err := os.Lstat(filepath.Join(dir, entries[i].Name())); err == nil {
 			times[i] = fi.ModTime().UnixNano()
 		}
 	})

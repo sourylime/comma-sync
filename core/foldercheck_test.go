@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -139,7 +140,7 @@ func TestUnreadVideoIsTriedAgain(t *testing.T) {
 	must(t, err)
 	must(t, os.WriteFile(v, b, 0o644))
 	age(t, d)
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", t.TempDir())
 	if got := listStitched(); len(got) != 0 {
 		t.Fatal("listed a changed video from what was known about the old one")
 	}
@@ -204,7 +205,9 @@ func TestFolderTimes(t *testing.T) {
 		must(t, os.Chtimes(d, at, at))
 	}
 	must(t, os.WriteFile(filepath.Join(dir, "a file"), nil, 0o644))
-	must(t, os.Symlink(dir, filepath.Join(dir, "a link")))
+	if err := os.Symlink(dir, filepath.Join(dir, "a link")); runtime.GOOS != "windows" { // there it takes special rights
+		must(t, err)
+	}
 	got, err := folderTimes(dir)
 	must(t, err)
 	want, err := folderTimesByStat(dir)

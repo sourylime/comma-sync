@@ -535,9 +535,9 @@ func muxCamera(combinedHEVC string, feed func(io.Writer) error, nframes int, aud
 			}
 			args = append(args,
 				"-f", "s16le", "-ar", strconv.Itoa(audioRate), "-ac", "1", "-i", pcm,
-				"-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-				"-c:a", "aac", "-b:a", "96k", "-tag:v", "hvc1",
-				"-metadata", segTag, "-f", "mp4", part)
+				"-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy")
+			args = append(args, aacArgs...)
+			args = append(args, "-tag:v", "hvc1", "-metadata", segTag, "-f", "mp4", part)
 		}
 	}
 	if err := runFFmpegProgressIn(context.Background(), args, feed, vsecs, nframes, label, pg); err != nil {
@@ -721,7 +721,10 @@ func stitchRoute(route string) error {
 }
 
 // stitched is where a drive's individual videos are.
-type stitched struct{ route, outdir, stamp string }
+type stitched struct {
+	route, outdir, stamp string
+	reused               bool // they were there already
+}
 
 // stitchVideos makes a drive's individual videos, one per camera: it joins each camera's
 // chunks and adds the microphone's sound when there is any. Videos that are already there
@@ -744,7 +747,7 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 				logf("      nothing to rebuild — turn on a combined, 360/180 or vertical video first")
 			}
 			makeTrip(nil, outdir, route) // the map only needs the track that is there
-			return stitched{route, outdir, route}, nil
+			return stitched{route, outdir, route, true}, nil
 		}
 		return stitched{}, fmt.Errorf("no local chunks for %s", route)
 	}
@@ -754,7 +757,7 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 	}
 	stamp := routeStamp(route, segs)
 	outdir := filepath.Join(rootDir(), stamp)
-	at := stitched{route, outdir, stamp}
+	at := stitched{route: route, outdir: outdir, stamp: stamp}
 	if err := os.MkdirAll(outdir, 0o755); err != nil {
 		return at, err
 	}
@@ -795,6 +798,7 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 		if allExist {
 			logf("==> %s: individual videos already exist", stamp)
 			makeTrip(segs, outdir, stamp)
+			at.reused = true
 			return at, nil
 		}
 	}
@@ -953,11 +957,17 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 	return at, nil
 }
 
-func extrasParallel() bool { return os.Getenv("EXTRAS_PARALLEL") != "0" }
+func extrasParallel() bool { return os.Getenv("EXTRAS_PARALLEL") == "1" }
 
 // streamConcat (default on) feeds each camera's chunks straight into its mux; STREAM_CONCAT=0
 // joins them into a temporary file first, as versions before 1.4 did.
 func streamConcat() bool { return os.Getenv("STREAM_CONCAT") != "0" }
+
+// aacArgs is how the sound is encoded. The fast search takes a third of the time of ffmpeg's usual
+// one, or less. It adds a little more noise, but 96 kbit/s is plenty for the comma's 16 kHz
+// microphone: it stays 20 to 50 dB below the sound at every pitch. Apple's encoder (aac_at) is no
+// faster, gives 16 kHz sound only 48 kbit/s, and strayed further from the original.
+var aacArgs = []string{"-c:a", "aac", "-b:a", "96k", "-aac_coder", "fast"}
 
 // sharedAudio is a drive's audio track encoded to AAC once, fitted to an exact video
 // frame count, for every camera of that length to copy.
@@ -990,9 +1000,9 @@ func encodeSharedAudio(pcm string, frames int) *sharedAudio {
 		}
 		f.Close()
 		a.path = f.Name()
-		out, err := exec.Command("ffmpeg", "-y", "-v", "error",
-			"-f", "s16le", "-ar", strconv.Itoa(audioRate), "-ac", "1", "-i", fitted,
-			"-c:a", "aac", "-b:a", "96k", "-f", "mp4", a.path).CombinedOutput()
+		args := append([]string{"-y", "-v", "error",
+			"-f", "s16le", "-ar", strconv.Itoa(audioRate), "-ac", "1", "-i", fitted}, aacArgs...)
+		out, err := exec.Command("ffmpeg", append(args, "-f", "mp4", a.path)...).CombinedOutput()
 		if err != nil {
 			a.err = fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 		}

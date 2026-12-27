@@ -26,8 +26,13 @@ type syncRun struct {
 	expected  int
 	// keep: individual videos that are there and up to date are not made again.
 	keep bool
+	// reuse says whether a drive's finished individual videos will do, so that nothing has to be
+	// downloaded: the name of their folder, or nothing.
+	reuse func(route string) (stamp string)
+	// finished: drives to use the finished individual videos of, and the name of their folder.
+	finished map[string]string
 
-	downloads, extras int // how many drives had their turn at each
+	downloads, extras int // how many drives were downloaded, how many extra videos had their turn
 	moved, missed     int // how the downloads went
 	saidVideos        bool
 }
@@ -39,7 +44,8 @@ type drive struct {
 	failed   bool            // one of them couldn't be made: the next run tries again
 	ready    bool            // announced as ready to watch
 	finished bool            // everything asked for is there, and written down as synced
-	turn     int             // its number among the drives getting extra videos
+	room     bool            // checked that its extra videos fit
+	secs     float64         // how long it is
 }
 
 // lacks is the extra videos still to make for a drive.
@@ -65,26 +71,36 @@ const (
 	stepExtras
 )
 
-// next is what to do now, under the given settings.
-func (w *syncRun) next(p plan) (step, *drive) {
+// next is what to do now, under the given settings, and for extra videos which ones.
+func (w *syncRun) next(p plan) (step, *drive, []extra) {
 	downloads := len(w.toDownload) > 0
 	// Unless they were put off, a drive's extra videos come right after its own. Drives done
 	// before an extra was switched on wait for the end: going back would hold up the rest.
 	if d := w.last; d != nil && !p.extrasLast && !(p.allFirst && downloads) && len(d.lacks(p)) > 0 {
-		return stepExtras, d
+		return stepExtras, d, d.lacks(p)
 	}
 	if downloads && (p.allFirst || len(w.toStitch) == 0) {
-		return stepDownload, nil
+		return stepDownload, nil, nil
 	}
 	if len(w.toStitch) > 0 {
-		return stepStitch, nil
+		return stepStitch, nil, nil
 	}
+	// At the end they are made one at a time, the quickest of them all first, so that there is
+	// something to watch as soon as there can be and the longest holds up nothing.
+	var first *drive
+	var todo []extra
+	var least float64
 	for _, d := range w.drives {
-		if len(d.lacks(p)) > 0 {
-			return stepExtras, d
+		for _, x := range d.lacks(p) {
+			if t := max(d.secs, 1) * x.cost; first == nil || t < least {
+				first, todo, least = d, []extra{x}, t
+			}
 		}
 	}
-	return stepOver, nil
+	if first != nil {
+		return stepExtras, first, todo
+	}
+	return stepOver, nil, nil
 }
 
 func (w *syncRun) do() {
@@ -98,13 +114,13 @@ func (w *syncRun) do() {
 		for _, d := range w.drives {
 			w.settle(d, p)
 		}
-		switch s, d := w.next(p); s {
+		switch s, d, todo := w.next(p); s {
 		case stepDownload:
 			w.downloadNext()
 		case stepStitch:
 			w.stitchNext()
 		case stepExtras:
-			w.makeExtras(d, p)
+			w.makeExtras(d, todo, p)
 		default:
 			return
 		}
@@ -119,11 +135,23 @@ func pop(list *[]string) string {
 
 func (w *syncRun) downloadNext() {
 	r := pop(&w.toDownload)
-	w.downloads++
-	driveStep("download", "downloading", r, w.downloads, w.downloads+len(w.toDownload))
+	curRoute = r
 	keepConns(len(w.toDownload) > 0)
-	moved, err := w.download(r)
+	var moved bool
+	var err error
+	stamp := ""
+	if w.reuse != nil {
+		stamp = w.reuse(r)
+	}
+	if stamp == "" {
+		w.downloads++
+		driveStep("download", "downloading", r, w.downloads, w.downloads+len(w.toDownload))
+		moved, err = w.download(r)
+	}
 	switch {
+	case stamp != "":
+		w.finished[r] = stamp
+		w.toStitch = append(w.toStitch, r)
 	case err == nil:
 		emit(ProgressEvent{Type: "routedone", Route: r, Phase: "download"})
 		w.toStitch = append(w.toStitch, r)
@@ -146,13 +174,25 @@ func (w *syncRun) stitchNext() {
 	r := pop(&w.toStitch)
 	w.stitching = append(w.stitching, r)
 	n := len(w.stitching)
-	driveStep("stitch", "stitching", r, n, n+len(w.toStitch)+len(w.toDownload)+w.expected)
-	at, err := stitchVideos(r, w.keep)
+	stamp, finished := w.finished[r]
+	doing := "stitching"
+	if finished {
+		doing = "making new videos from the finished ones of"
+	}
+	driveStep("stitch", doing, r, n, n+len(w.toStitch)+len(w.toDownload)+w.expected)
+	var at stitched
+	var err error
+	if finished {
+		at = stitched{route: r, outdir: filepath.Join(rootDir(), stamp), stamp: stamp, reused: true}
+		makeTrip(nil, at.outdir, stamp)
+	} else {
+		at, err = stitchVideos(r, w.keep)
+	}
 	if err != nil {
 		emit(ProgressEvent{Type: "error", Route: r, Message: err.Error()})
 		return
 	}
-	w.last = &drive{stitched: at, tried: map[string]bool{}}
+	w.last = &drive{stitched: at, tried: map[string]bool{}, secs: at.length()}
 	w.drives = append(w.drives, w.last)
 }
 
@@ -179,30 +219,32 @@ func (w *syncRun) settle(d *drive, p plan) {
 	emit(ProgressEvent{Type: "routedone", Route: d.route})
 }
 
-func (w *syncRun) makeExtras(d *drive, p plan) {
+func (w *syncRun) makeExtras(d *drive, todo []extra, p plan) {
 	curRoute = d.route
-	todo := d.lacks(p)
 	present, _ := extrasPresent(d.outdir, d.stamp)
 	if p.extrasLast || d != w.last {
 		if !w.saidVideos && !present {
 			w.saidVideos = true
-			videosDone(len(w.drives), len(w.stitching))
-		}
-		if d.turn == 0 {
-			w.extras++
-			d.turn = w.extras
+			made := 0
+			for _, o := range w.drives {
+				if !o.reused {
+					made++
+				}
+			}
+			videosDone(made, len(w.stitching))
 		}
 		total := w.extras
 		for _, o := range w.drives {
-			if o.turn == 0 && len(o.lacks(p)) > 0 {
-				total++
-			}
+			total += len(o.lacks(p))
 		}
-		driveStep("extras", "making the extra videos for", d.route, d.turn, total)
+		w.extras++
+		emit(ProgressEvent{Type: "drive", Route: d.route, Index: w.extras, Total: total, Phase: "extras",
+			Message: fmt.Sprintf("Extra video %d of %d — the %s of %s", w.extras, total, todo[0].name, d.stamp)})
 	}
-	if !present {
+	if !present && !d.room {
+		d.room = true
 		if err := d.roomForExtras(); err != nil {
-			for _, x := range todo {
+			for _, x := range d.lacks(p) {
 				d.tried[x.kind] = true
 			}
 			d.failed = true
@@ -211,7 +253,7 @@ func (w *syncRun) makeExtras(d *drive, p plan) {
 		}
 	}
 	stopped, err := renderExtras(todo, d.outdir, d.stamp, "", func(next plan) bool {
-		s, _ := w.next(next)
+		s, _, _ := w.next(next)
 		return s != stepExtras
 	})
 	for _, x := range todo {
@@ -219,6 +261,7 @@ func (w *syncRun) makeExtras(d *drive, p plan) {
 	}
 	for _, x := range stopped {
 		delete(d.tried, x.kind)
+		w.extras = max(0, w.extras-1)
 	}
 	if err != nil {
 		d.failed = true
@@ -228,16 +271,28 @@ func (w *syncRun) makeExtras(d *drive, p plan) {
 
 // roomForExtras checks there is space for a drive's extra videos, going by its length.
 func (d *drive) roomForExtras() error {
-	for _, l := range knownCamLabels {
-		if secs := mp4Duration(filepath.Join(d.outdir, d.stamp+"__"+l+".mp4")); secs > 0 {
-			return enoughSpace(d.outdir, extrasBytes(int(secs/60)+1), "for the extra videos of "+d.stamp)
-		}
+	if d.secs == 0 {
+		return nil
 	}
-	return nil
+	return enoughSpace(d.outdir, extrasBytes(int(d.secs/60)+1), "for the extra videos of "+d.stamp)
 }
 
-// videosDone announces that every drive can be watched and only extra videos are left.
+// length is how many seconds a drive's videos last. 0: there are none that can be read.
+func (at stitched) length() float64 {
+	for _, l := range knownCamLabels {
+		if secs := mp4Duration(filepath.Join(at.outdir, at.stamp+"__"+l+".mp4")); secs > 0 {
+			return secs
+		}
+	}
+	return 0
+}
+
+// videosDone announces that every drive can be watched and only extra videos are left. n is how
+// many got their individual videos in this run: ones that had them already are no news.
 func videosDone(n, total int) {
-	emit(ProgressEvent{Type: "phasedone", Phase: "videos", Index: n, Total: total,
-		Message: fmt.Sprintf("==> %d drive(s) ready to watch. Making the extra videos now.", n)})
+	said := "==> Making the extra videos now, from the videos that were there already."
+	if n > 0 {
+		said = fmt.Sprintf("==> %d drive(s) ready to watch. Making the extra videos now.", n)
+	}
+	emit(ProgressEvent{Type: "phasedone", Phase: "videos", Index: n, Total: total, Message: said})
 }

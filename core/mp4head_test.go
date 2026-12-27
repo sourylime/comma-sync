@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -137,6 +138,15 @@ func TestUnreadableFolderIsReported(t *testing.T) {
 	}
 	os.Mkdir(root, 0o000)
 	t.Cleanup(func() { os.Chmod(root, 0o755) })
+	if runtime.GOOS == "windows" { // takes no notice of 0o000
+		if b, err := exec.Command("icacls", root, "/inheritance:r").CombinedOutput(); err != nil {
+			t.Fatalf("icacls: %v %s", err, b)
+		}
+		t.Cleanup(func() { exec.Command("icacls", root, "/reset").Run() })
+		if _, err := os.ReadDir(root); err == nil {
+			t.Skip("an administrator can read everything")
+		}
+	}
 	if listStitched(); len(got) != 1 {
 		t.Fatalf("an unreadable folder gave %d problems", len(got))
 	}
@@ -200,11 +210,14 @@ func TestVideoFactsMatchFFprobe(t *testing.T) {
 	}
 	// However an index is damaged, reading it must end, and without a crash.
 	moov := bytes.Index(b, []byte("moov")) - 4
+	must(t, os.WriteFile(at("bad.mp4"), b, 0o644))
+	bad, err := os.OpenFile(at("bad.mp4"), os.O_WRONLY, 0)
+	must(t, err)
+	defer bad.Close()
 	for i := moov; i < len(b); i += 7 {
-		c := bytes.Clone(b)
-		c[i] ^= 0xff
-		os.WriteFile(at("bad.mp4"), c, 0o644)
+		bad.WriteAt([]byte{b[i] ^ 0xff}, int64(i))
 		readVideoFacts(at("bad.mp4"))
+		bad.WriteAt(b[i:i+1], int64(i))
 	}
 }
 

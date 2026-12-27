@@ -281,6 +281,7 @@ body.drives { padding: 18px; }
 .badge.synced { color: var(--green); background: color-mix(in srgb, var(--green) 16%, transparent); }
 .badge.risk { color: var(--orange); background: color-mix(in srgb, var(--orange) 16%, transparent); }
 .dfoot { display: flex; align-items: center; gap: 9px; }
+.dfoot select { flex: 0 1 auto; min-width: 0; }  /* the buttons keep their words */
 
 dialog {
   width: min(560px, calc(100vw - 32px)); height: min(520px, calc(100vh - 32px)); padding: 18px;

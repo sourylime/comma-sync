@@ -6,7 +6,7 @@ D="$(cd "${1:?usage: check-ffmpeg.sh DIR}" && pwd)"
 bad=0
 miss() { echo "!! $*" >&2; bad=1; }
 
-for t in ffmpeg ffprobe zstd; do
+for t in ffmpeg ffprobe; do
   [ -x "$D/$t" ] || { miss "$t is missing"; continue; }
   case "$(lipo -archs "$D/$t")" in *x86_64*arm64*|*arm64*x86_64*) ;; *) miss "$t isn't built for both Apple silicon and Intel" ;; esac
   out="$(otool -L "$D/$t" | awk '/^\t/ {print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)"
@@ -47,6 +47,5 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 "$D/ffmpeg" -v error -i "$T/a.mp4" -vf scale=320:200 -c:v libx264 -c:a copy "$T/b.mp4"
 len="$("$D/ffprobe" -v error -show_entries format=duration -of csv=p=0 "$T/b.mp4")"
 awk -v l="$len" 'BEGIN { exit !(l > 1.9 && l < 2.2) }' || miss "a 2 second test video came out as ${len}s"
-[ "$(echo hello | "$D/zstd" -q | "$D/zstd" -dq)" = hello ] || miss "zstd doesn't work"
 [ $bad = 0 ] && echo "    all there"
 exit $bad

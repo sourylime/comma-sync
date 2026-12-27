@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -59,7 +60,8 @@ func TestGPSFromLog(t *testing.T) {
 	log = append(log, gpsEvent(37.0001, -122.0, t0+2000, 11)...)
 	log = append(log, gpsEvent(38.0, -122.0, t0+3000, 11)...) // 111 km in a second: bad fix
 	log = append(log, gpsEvent(37.0002, -122.0, t0+4000, 11)...)
-	pts := cleanTrack(gpsFromLog(log))
+	raw, _ := tripFromLog(log)
+	pts := cleanTrack(raw)
 	if len(pts) != 3 {
 		t.Fatalf("got %d points, want 3: %+v", len(pts), pts)
 	}
@@ -83,7 +85,7 @@ func TestMakeTripWritesGPX(t *testing.T) {
 	os.MkdirAll(filepath.Join(chunks, "r--0"), 0o755)
 	os.MkdirAll(filepath.Join(chunks, "r--1"), 0o755)
 	os.WriteFile(filepath.Join(chunks, "r--1", "qlog"), b, 0o644)
-	if z := zstdPath(); z != "" {
+	if z, err := exec.LookPath("zstd"); err == nil {
 		raw := filepath.Join(chunks, "r--0", "qlog")
 		os.WriteFile(raw, a, 0o644)
 		if err := exec.Command(z, "-q", "--rm", raw, "-o", raw+".zst").Run(); err != nil {
@@ -118,5 +120,35 @@ func TestQlogWantedOnlyWithTrips(t *testing.T) {
 	t.Setenv("WITH_TRIPS", "1")
 	if !wantFile("qlog.zst") || !wantFile("qlog.bz2") || wantFile("rlog.zst") {
 		t.Fatal("trip maps: wrong files wanted")
+	}
+}
+
+// The log is packed the way the comma does it (zstd, level 10); reading it takes no zstd program.
+// It is made up: 4000 lines of a pattern that packs well in parts and badly in others.
+func TestReadsZstdByItself(t *testing.T) {
+	var want bytes.Buffer
+	r := uint32(1)
+	for i := range 4000 {
+		r = r*1664525 + 1013904223
+		fmt.Fprintf(&want, "%06d made-up line %08x %08x\n", i, r, r>>7)
+	}
+	t.Setenv("PATH", t.TempDir())
+	const packed = "testdata/log.zst"
+	got, err := qlogBytes(packed)
+	if err != nil || !bytes.Equal(got, want.Bytes()) {
+		t.Fatalf("%d bytes, want %d: %v", len(got), want.Len(), err)
+	}
+	// Cut short or damaged, it is an error or other bytes, never a crash.
+	b, _ := os.ReadFile(packed)
+	bad := filepath.Join(t.TempDir(), "qlog.zst")
+	os.WriteFile(bad, b[:len(b)/2], 0o644)
+	if _, err := qlogBytes(bad); err == nil {
+		t.Error("half a log was read without an error")
+	}
+	for i := 0; i < len(b); i += 1 + i/40 {
+		c := bytes.Clone(b)
+		c[i] ^= 0xff
+		os.WriteFile(bad, c, 0o644)
+		qlogBytes(bad)
 	}
 }

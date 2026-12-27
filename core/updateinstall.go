@@ -268,6 +268,10 @@ func downloadAsset(r *ghRelease, a *ghAsset, w io.Writer, limit int64, progress 
 	return nil
 }
 
+// helperName mustn't say install, setup, update or patch: Windows takes a program called that
+// for an installer, and won't start it without an administrator.
+const helperName = "comma-sync-helper"
+
 // cmdUpdateApply hands over to a copy of this program that outlives the app, and that isn't
 // among the files being replaced.
 func cmdUpdateApply(u updateArgs) error {
@@ -279,7 +283,7 @@ func cmdUpdateApply(u updateArgs) error {
 	if err != nil {
 		return err
 	}
-	helper := filepath.Join(updateDir(), "comma-sync-update")
+	helper := filepath.Join(updateDir(), helperName)
 	if runtime.GOOS == "windows" {
 		helper += ".exe"
 	}

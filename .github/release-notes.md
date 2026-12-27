@@ -1,28 +1,40 @@
-**Comma Sync 2.0.2** makes your videos faster and fixes a search that could get stuck.
+**Comma Sync 2.0.3** makes the trip maps right, makes the videos faster, and needs one tool less.
+
+### Trip maps
+
+- **The start and end of a drive are in the right place.** They could be off by several streets.
+- **Streets no longer go missing.** One dropped connection was enough to leave a map blank. Now it
+  tries again, and maps you already have without streets get them at the end of your next sync.
+- **Redo Maps** makes the maps of finished drives again, as long as the drives are still on your
+  comma. Select them under **Index Drives**.
 
 ### Faster
 
-- **Stitching takes about a third less time.** A drive's cameras are now done at the same time
-  when your footage is on one disk. A 16-minute drive took 6.7 seconds instead of 9.8 on a recent
-  Mac. The videos are exactly the same as before.
-- **Less work for your computer while downloading**, and fewer logins to your comma when it
-  fetches several drives.
-- **H.265 for the extra videos**, if you want it: **Settings → Outputs → Video format**. On a Mac
-  the combined, vertical and 360° videos are done in about two thirds of the time. H.264 is still
-  the default, because it plays on nearly everything.
+- **Making a drive's videos takes about half the time.** A 16-minute drive went from 6.4 to 3.4
+  seconds on a recent Mac.
+- **New extra videos no longer download the drive again.** They're made from the videos you
+  already have.
+- **Extra videos come one at a time, the quickest first**, so there's something to watch sooner.
+- **The video format is chosen for you:** H.264 or H.265, whichever your computer makes faster.
+  You can still pick one under **Settings → Outputs**.
+
+### The app
+
+- **Drives that are only on your comma have a picture too.**
+- **The list of drives reloads each time you open it.** You can turn that off under
+  **Settings → Display**.
+- **Windows keep their size** on Windows and Linux, also after an update.
+- **zstd is no longer needed** on any system. If you installed it only for Comma Sync, you can
+  remove it.
 
 ### Fixed
 
-- **Finding your comma no longer gets stuck** on another device that takes the connection and then
-  never answers.
+- **Windows: one-click updates.** They didn't work in 2.0 to 2.0.2. **If you're on Windows, download
+  this version yourself once.** From then on the Update button works.
+- **Linux: the AppImage** opens on Debian 13 and other systems that aren't brand new.
+- **Windows:** a video added to a known drive shows up in the list right away.
 
-### Settings window
-
-- It opens large enough to show every page without scrolling, and you can make it any size.
-
-**Updating?** Install it over the version you have. Your folders and choices are kept.
-
-New in 2.0.1, a few hours earlier: rebuilding an older drive makes its trip map too. Coming from
+**Updating?** Install it over the version you have. Your folders and choices are kept. Coming from
 1.3.0 or older? See
 [everything that's new in 2.0](https://github.com/sourylime/comma-sync/releases/tag/v2.0).
 

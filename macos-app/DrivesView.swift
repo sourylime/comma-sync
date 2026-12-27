@@ -91,8 +91,8 @@ struct DrivesView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 620, idealWidth: 760, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
-        .onAppear { model.refreshDrives() }
+        .frame(minWidth: 720, idealWidth: 800, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+        .onAppear { model.drivesOpened() }
         .onChange(of: index.drives) { _, ds in
             // A drive that vanished in a refresh can't stay selected.
             selection.formIntersection(Set(ds.map { $0.route }))
@@ -190,7 +190,7 @@ struct DrivesView: View {
 
     private var indexedSuffix: String {
         guard let d = index.lastIndexed else { return "" }
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        let f = DateFormatter(); f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm:ss" : "HH:mm 'on' d MMM"
         return "\(checkedText) at \(f.string(from: d))"
     }
 
@@ -228,6 +228,11 @@ struct DrivesView: View {
                 .labelsHidden().frame(minWidth: 110, maxWidth: 230)
                 .help("The order Sync New downloads and renders drives in (also in Settings)")
                 Spacer()
+                if !mapsToRedo.isEmpty {
+                    Button("Redo Maps (\(mapsToRedo.count))") { model.redoMaps(mapsToRedo.map(\.route)) }
+                        .fixedSize().disabled(folders.blockReason != nil)
+                        .help("Makes the trip maps of the selected drives again, from the small GPS logs the comma still has. Their videos stay as they are.")
+                }
                 Button(selectionTitle) { model.process(drives.filter { selection.contains($0.route) }, skipSynced: false) }
                     .fixedSize()
                     .disabled(selection.isEmpty || folders.blockReason != nil)
@@ -246,6 +251,11 @@ struct DrivesView: View {
         case .newest: return "Download and stitch every new drive, newest first"
         case .choose: return "Pick and order the drives to sync, then download and stitch them in that order"
         }
+    }
+
+    // Selected drives that are finished and whose GPS logs the comma still has.
+    private var mapsToRedo: [Drive] {
+        drives.filter { selection.contains($0.route) && $0.alreadySynced && $0.onDevice }
     }
 
     private var selectionTitle: String {

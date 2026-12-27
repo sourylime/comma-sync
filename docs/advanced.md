@@ -21,8 +21,11 @@ The apps for macOS, Linux and Windows all run the same engine, a single program 
 | `comma-sync batch <route…>` | Process several drives in one run (all transfers, then all stitches) |
 | `comma-sync download <route>` | Download one drive's chunks only, no stitching |
 | `comma-sync restitch <route>` | Re-stitch one drive (re-downloads anything missing) |
+| `comma-sync maps <drive...>` | Make the trip maps of finished drives again, from the GPS logs still on the comma. Downloads nothing else |
 | `comma-sync tripmap <drive folder>` | Draw a drive's map from its `.gpx` track, and print where it is (JSON) |
+| `comma-sync pictures <folder> <route>=<name>…` | Save a small still of drives that are still on the comma, as `<name>.jpg` |
 | `comma-sync space <folder…>` | Room left on the drives those folders are on (JSON) |
+| `comma-sync video-format` | Whether this computer makes H.264 or H.265 faster, in seconds for a short test |
 | `comma-sync gpu` | Which graphics card or processor makes the extra videos, and why (`--json`: list the NVIDIA cards) |
 | `comma-sync update-check` | Check GitHub for a newer release |
 | `comma-sync version` | Print the core version |
@@ -35,7 +38,8 @@ The apps bring the program along:
 
 Add `--json` to `sync`/`batch`/`restitch` for a machine-readable progress stream.
 `batch --skip-synced` passes over drives already synced (what **Download All** uses);
-without it, `batch` re-stitches what it's given. `batch` keeps the order the drives are given
+without it, `batch` re-stitches what it's given. When an extra video is asked for and a drive's
+individual videos are complete, those are used and nothing is downloaded. `batch` keeps the order the drives are given
 in, for both the downloads and the renders.
 
 Only one run works on a footage folder at a time: a second `sync`/`batch`/`download`/`restitch`
@@ -79,10 +83,10 @@ The apps have their own settings and don't need these.
 | `EXTRAS_LAST` | `1` | Make every drive's individual videos first, then the extra ones; `0` = each drive's extras right after its own |
 | `NVENC_GPU` | _(empty)_ | Which NVIDIA card makes the extra videos: its number or its `GPU-…` id, as `nvidia-smi -L` shows them. Empty = the driver's first choice. In the Windows and Linux app: **Settings → Outputs** |
 | `HWENC` | _(empty)_ | `cpu` = make the extra videos on the processor; `nvenc` = try only an NVIDIA card; `vaapi` = use an Intel or AMD chip (Linux) |
-| `EXTRAS_CODEC` | `h264` | What the extra videos are made in: `h264` plays on nearly everything; `h265` is quicker to make on a Mac, but older devices may not play it. A video that is already there isn't made again for it. In the apps: **Settings → Outputs** |
-| `EXTRAS_PARALLEL` | `1` | `0` = render the extra videos one after another instead of at the same time |
+| `EXTRAS_CODEC` | `h264` | What the extra videos are made in: `h264` plays on nearly everything; older devices may not play `h265`; `auto` (what the apps start with) is whichever this computer makes faster, measured once. A video that is already there isn't made again for it. In the apps: **Settings → Outputs** |
+| `EXTRAS_PARALLEL` | `0` | `1` = render a drive's extra videos at the same time instead of one after another, the quickest first |
 | `COUNT_MODE` | `trust` | `trust` = reuse frame counts taken during the download (spot-checked); `ffprobe` = always re-count |
-| `WITH_TRIPS` | `0` | `1` = also download the comma's small GPS logs and save a trip map (`.pdf`) and the exact track (`.gpx`) next to each drive's videos (newer logs need `zstd`) |
+| `WITH_TRIPS` | `0` | `1` = also download the comma's small GPS logs and save a trip map (`.pdf`) and the exact track (`.gpx`) next to each drive's videos |
 | `MAP_STYLE` | `light` | `light`, `dark` or `both`: a dark map is saved as `__map_dark.pdf` |
 | `MAP_STREETS` | `1` | `0` = draw the route without streets, and don't ask OpenFreeMap for them |
 | `STREAM_CONCAT` | `1` | `0` = join a camera's chunks into a temporary file before muxing, instead of letting ffmpeg read them where they are |
@@ -140,11 +144,12 @@ checked against the comma the next time it's reachable.
   of a sphere, and end in `_180` for players that go by the name. Each view is its own file.
 - `best` and `high` are H.265, made by the graphics chip where it can (Macs, NVIDIA cards) and by
   the processor (libx265) otherwise. `standard` and `low` are H.264, which nearly everything
-  plays, unless you choose H.265 for the extra videos. The sizes stay within
+  plays, unless the extra videos are made in H.265 (**Settings → Outputs**). The sizes stay within
   [what Meta's headsets can decode](https://developers.meta.com/horizon/documentation/android-apps/media-requirements/).
 - Re-stitching a drive makes its 360/180 video again when the quality you chose is higher than
   the one it has. A better one that's already there is kept.
-- Extra videos are rendered at the same time, on the graphics chip where there is one.
+- Extra videos are made one at a time, on the graphics chip where there is one: the quickest of
+  every drive first, the longest last.
 - Raw recordings are only deleted (if you turned that on) once every video you asked for is
   there and plays.
 

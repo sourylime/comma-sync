@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod jobs;
+mod sizes;
 mod system;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,14 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// The main window, as tauri.conf.json has it, at the size it was left at.
+fn open_main(app: &AppHandle) -> tauri::Result<()> {
+    let conf = app.config().app.windows[0].clone();
+    let size = sizes::opening(app, &conf.label, (conf.width, conf.height), (conf.min_width.unwrap_or(0.0), conf.min_height.unwrap_or(0.0)));
+    WebviewWindowBuilder::from_config(app, &conf)?.inner_size(size.width, size.height).maximized(size.maximized).build()?;
+    Ok(())
+}
+
 /// Open the list of drives or the settings, or bring it forward. Async because making a
 /// window from a sync command deadlocks on Windows.
 #[tauri::command]
@@ -79,18 +88,17 @@ async fn open_window(app: AppHandle, name: String) -> Result<(), String> {
         return Ok(());
     }
     let (page, title, size, min): (_, _, (f64, f64), (f64, f64)) = match name.as_str() {
-        "drives" => ("drives.html", "Drives", (820.0, 660.0), (660.0, 440.0)),
+        "drives" => ("drives.html", "Drives", (820.0, 660.0), (720.0, 440.0)),
         // Its longest page (Sync) fits without scrolling.
         "settings" => ("settings.html", "Settings", (660.0, 760.0), (460.0, 360.0)),
         _ => return Err("no such window".into()),
     };
-    // Not taller than the screen, less some room for panels and the title bar.
-    let screen = app.primary_monitor().ok().flatten().map(|m| m.size().to_logical::<f64>(m.scale_factor()).height);
-    let height = screen.map_or(size.1, |h| size.1.min(h - 110.0)).max(min.1);
+    let size = sizes::opening(&app, &name, size, min);
     WebviewWindowBuilder::new(&app, &name, WebviewUrl::App(page.into()))
         .title(format!("{title} - {}", app_name(&app)))
-        .inner_size(size.0, height)
+        .inner_size(size.width, size.height)
         .min_inner_size(min.0, min.1)
+        .maximized(size.maximized)
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -261,6 +269,7 @@ fn tray_status(app: AppHandle, ui: State<Ui>, text: String, running: bool) {
 /// Quit, asking first if a sync is running.
 fn request_quit(app: &AppHandle) {
     if !app.state::<jobs::Jobs>().running() {
+        sizes::keep(app);
         app.exit(0);
         return;
     }
@@ -285,6 +294,7 @@ fn request_quit(app: &AppHandle) {
                 // So the page takes what follows as a stop, not as a sync that finished.
                 let _ = a.emit("core-stopping", ());
                 a.state::<jobs::Jobs>().stop_and_wait();
+                sizes::keep(&a);
                 a.exit(0);
             });
         }
@@ -305,10 +315,17 @@ fn main() {
     {
         builder = builder.plugin(tauri_plugin_notification::init());
     }
-    builder = builder.manage(jobs::Jobs::default()).manage(Ui::default());
+    builder = builder.manage(jobs::Jobs::default()).manage(Ui::default()).manage(sizes::Sizes::default());
     builder
+        .setup(|app| Ok(open_main(app.handle())?))
         .on_window_event(|window, event| {
+            if let WindowEvent::Resized(_) = event {
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    sizes::resized(w);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                sizes::keep(window.app_handle());
                 let app = window.app_handle();
                 match window.label() {
                     "main" => {
@@ -344,8 +361,10 @@ fn main() {
             jobs::cancel_job,
             jobs::job_running,
             jobs::scan_drives,
+            jobs::comma_pictures,
             jobs::comma_here,
             jobs::nvidia_cards,
+            jobs::video_format,
             jobs::check_update,
             jobs::switch_live,
             jobs::open_trip_map,

@@ -67,6 +67,9 @@ func vrQualityFor(id string) vrQuality {
 	return vrQualities[0]
 }
 
+// cost is how long a video of this quality takes, in the measure of extra.cost.
+func (q vrQuality) cost() float64 { return 0.13 + 0.77*float64(q.front*q.front)/(1440*1440) }
+
 // size is the picture's, in pixels. The best 180 video with the road camera on top is larger
 // than the others: the road picture is the one that still gains from it.
 func (v vrView) size(q vrQuality) (w, h int) {

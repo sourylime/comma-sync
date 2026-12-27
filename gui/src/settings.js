@@ -1,7 +1,7 @@
 // The Settings window: how syncs run, automatic syncing, extras and display.
 import { $, agoText, bind, emit, get, info, install, invoke, listen, onSetting, onWindows, reopen, set, show } from "./common.js";
 
-for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
+for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "indexOnOpen", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
 
 // ---- tabs ----------------------------------------------------------------------
 const tabs = [...document.querySelectorAll("[role=tab]")];
@@ -37,10 +37,8 @@ function draw() {
   $("commaNow").firstElementChild.classList.toggle("on", commaHere);
   $("commaNow").lastElementChild.textContent = (commaHere ? "The comma is on the network now" : "Waiting for the comma") +
     (get("lastAutoSync") ? ` · last automatic sync ${agoText(get("lastAutoSync"))}` : "");
-  show("zstdNote", get("trips") && zstdMissing);
   $("mapStreets").disabled = $("mapStyle").disabled = !get("trips");
 }
-let zstdMissing = false;
 onSetting((k) => {
   if (k === "tray" && get("tray")) show("trayError", false);
   draw();
@@ -61,6 +59,16 @@ $("login").onchange = async () => {
   drawLogin();
 };
 
+// ---- the video format ----------------------------------------------------------
+// The core tries both once, for a few seconds, and remembers which was faster. Another card can
+// be faster at the other.
+async function drawFaster() {
+  const best = await invoke("video_format", { card: get("nvCard") }).catch(() => "");
+  $("faster").textContent = best ? `: ${best === "h265" ? "H.265" : "H.264"}` : "";
+}
+drawFaster();
+onSetting((k) => { if (k === "nvCard") drawFaster(); });
+
 // ---- the NVIDIA card -----------------------------------------------------------
 (async () => {
   const cards = await invoke("nvidia_cards").catch(() => []), box = $("nvCard"), chosen = get("nvCard");
@@ -77,14 +85,10 @@ $("login").onchange = async () => {
 // ---- about ---------------------------------------------------------------------
 show("taskbarNote", !onWindows);
 $("version").textContent = info.version;
-$("zstdCmd").textContent = install("zstd");
 async function drawTools() {
   const t = await invoke("tools");
   const at = (name) => t[name] || `not installed — ${install(name)}${reopen && "." + reopen}`;
   $("ffmpeg").textContent = at("ffmpeg");
-  $("zstd").textContent = at("zstd");
-  zstdMissing = !t.zstd;
-  draw();
 }
 $("logs").onclick = () => invoke("show_logs");
 $("check").onclick = async () => {

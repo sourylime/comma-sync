@@ -18,7 +18,7 @@ import (
 )
 
 // No test may ask the real map service for anything.
-func init() { mapSource = "http://127.0.0.1:9/nothing-here" }
+func init() { mapSource, mapWait = "http://127.0.0.1:9/nothing-here", time.Millisecond }
 
 func pbBytes(num int, b []byte) []byte {
 	out := binary.AppendUvarint(nil, uint64(num<<3|2))
@@ -97,30 +97,36 @@ func pretendTrip(t *testing.T) (dir, stamp string) {
 	t.Setenv("COMMA_SYNC_CACHE_DIR", t.TempDir())
 	t.Setenv("MAP_STREETS", "")
 	t.Setenv("MAP_STYLE", "")
-	streetsDown.Store(false)
-	t.Cleanup(func() { streetsDown.Store(false) })
+	streetsDown.why = nil
+	t.Cleanup(func() { streetsDown.why = nil })
 	return dir, stamp
 }
 
 func mapServer(t *testing.T, tile []byte) *atomic.Int32 {
 	t.Helper()
 	var asked atomic.Int32
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	mux.HandleFunc("/planet", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"tiles":["`+srv.URL+`/tiles/{z}/{x}/{y}.pbf"]}`)
-	})
-	mux.HandleFunc("/tiles/", func(w http.ResponseWriter, r *http.Request) {
+	mapServerSaying(t, func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		if !strings.HasPrefix(r.UserAgent(), "CommaSync/") {
 			t.Errorf("the map service has to be told who is asking, not %q", r.UserAgent())
 		}
 		w.Write(tile)
 	})
+	return &asked
+}
+
+// mapServerSaying is a map service that answers a request for a tile with say.
+func mapServerSaying(t *testing.T, say http.HandlerFunc) {
+	t.Helper()
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	mux.HandleFunc("/planet", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"tiles":["`+srv.URL+`/tiles/{z}/{x}/{y}.pbf"]}`)
+	})
+	mux.HandleFunc("/tiles/", say)
 	old := mapSource
 	mapSource = srv.URL + "/planet"
 	t.Cleanup(func() { mapSource = old; srv.Close() })
-	return &asked
 }
 
 func TestTripMapWithStreets(t *testing.T) {
@@ -162,10 +168,89 @@ func TestTripMapWithoutStreets(t *testing.T) {
 		t.Error("this map should have no streets on it")
 	}
 	// Once it can be, the streets are added.
-	streetsDown.Store(false)
+	streetsDown.why = nil
 	mapServer(t, pretendTile())
 	if err := makeTripMap(dir, stamp); err != nil || noteOf(mapPath(dir, stamp, false)) != mapNoteStreets {
 		t.Errorf("the streets weren't added: %v", err)
+	}
+}
+
+// A connection that drops, or an answer cut short, is no reason for a map without streets.
+func TestTripMapOverABadConnection(t *testing.T) {
+	dir, stamp := pretendTrip(t)
+	tile := pretendTile()
+	var asked atomic.Int32
+	mapServerSaying(t, func(w http.ResponseWriter, _ *http.Request) {
+		switch asked.Add(1) {
+		case 1:
+			panic(http.ErrAbortHandler)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
+			w.Write(tile[:len(tile)-3])
+		default:
+			w.Write(tile)
+		}
+	})
+	if err := makeTripMap(dir, stamp); err != nil || noteOf(mapPath(dir, stamp, false)) != mapNoteStreets {
+		t.Errorf("the map has no streets: %v, %v", err, streetsDown.why)
+	}
+	es, _ := os.ReadDir(mapCacheDir())
+	for _, e := range es {
+		if b, _ := os.ReadFile(filepath.Join(mapCacheDir(), e.Name())); strings.HasSuffix(e.Name(), ".pbf") && !bytes.Equal(b, tile) {
+			t.Errorf("%s was kept damaged", e.Name())
+		}
+	}
+}
+
+func TestTripMapWithoutAUsableCache(t *testing.T) {
+	dir, stamp := pretendTrip(t)
+	mapServer(t, pretendTile())
+	file := filepath.Join(t.TempDir(), "a file, not a folder")
+	os.WriteFile(file, nil, 0o600)
+	t.Setenv("COMMA_SYNC_CACHE_DIR", file)
+	if err := makeTripMap(dir, stamp); err != nil || noteOf(mapPath(dir, stamp, false)) != mapNoteStreets {
+		t.Errorf("the map has no streets: %v, %v", err, streetsDown.why)
+	}
+}
+
+// Where a drive was must not end up in a log that someone attaches to a bug report.
+func TestMapErrorsDontSayWhere(t *testing.T) {
+	dir, stamp := pretendTrip(t)
+	mapServerSaying(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+	makeTripMap(dir, stamp)
+	if err := streetsDown.why; err == nil || strings.Contains(err.Error(), "tiles/") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// The next run puts the streets on every map an earlier one, of any version, made without.
+func TestMapsAreMendedLater(t *testing.T) {
+	dir, stamp := pretendTrip(t)
+	second := filepath.Join(filepath.Dir(dir), "2026-12-02_10-00-00")
+	os.MkdirAll(second, 0o755)
+	track, _ := os.ReadFile(tripPath(dir, stamp))
+	os.WriteFile(tripPath(second, filepath.Base(second)), track, 0o644)
+	notes := func() [2]string {
+		return [2]string{noteOf(mapPath(dir, stamp, false)), noteOf(mapPath(second, filepath.Base(second), false))}
+	}
+	makeTripMap(dir, stamp)
+	makeTripMap(second, filepath.Base(second))
+	t.Setenv("WITH_TRIPS", "1")
+	mendMaps() // still down
+	if notes() != [2]string{mapNote, mapNote} {
+		t.Fatalf("got %q", notes())
+	}
+	mapServer(t, pretendTile())
+	t.Setenv("MAP_STREETS", "0")
+	mendMaps()
+	if notes() != [2]string{mapNote, mapNote} {
+		t.Error("streets were added with streets switched off")
+	}
+	t.Setenv("MAP_STREETS", "1")
+	mendMaps()
+	if notes() != [2]string{mapNoteStreets, mapNoteStreets} {
+		t.Errorf("got %q", notes())
 	}
 }
 

@@ -5,16 +5,19 @@ import (
 	"compress/bzip2"
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sourylime/comma-sync/core/internal/zstd"
 )
 
 // Trip tracks: a GPX file of where each drive went, from the GPS fixes in the comma's
@@ -34,6 +37,8 @@ import (
 //	bytes 4  speed (Float32, m/s)          bytes 8  latitude (Float64)
 //	bytes 16 longitude (Float64)           bytes 24 altitude (Float64, m)
 //	bytes 36 horizontal accuracy (Float32) bytes 40 Unix time (Int64, ms)
+//	byte 60, first bit: whether there was a fix. Without one the comma logs a guess, which
+//	can be hundreds of meters off. Old versions never set it.
 //
 // and plausibility (coordinates in range and off "null island", a time in 2014–2100, a
 // sane speed and accuracy). Both GPS services the comma logs carry the same fixes; repeats
@@ -58,9 +63,14 @@ type tripSummary struct {
 type gpsPoint struct {
 	lat, lon, alt float64
 	t             int64 // unix ms
+
+	mono   float64 // s, the log's own clock
+	fixed  bool    // the comma says it had a fix
+	worked bool    // worked out from the car's motion, not measured
 }
 
-// qlogBytes returns a segment qlog's decompressed bytes.
+// qlogBytes returns a segment qlog's decompressed bytes. The last log of a drive is often cut
+// short, when the car switched the comma off: what could be read comes back with the error.
 func qlogBytes(path string) ([]byte, error) {
 	switch {
 	case strings.HasSuffix(path, ".bz2"):
@@ -69,35 +79,25 @@ func qlogBytes(path string) ([]byte, error) {
 			return nil, err
 		}
 		defer f.Close()
-		return io.ReadAll(bzip2.NewReader(f))
+		return io.ReadAll(io.LimitReader(bzip2.NewReader(f), qlogMost))
 	case strings.HasSuffix(path, ".zst"):
-		z := zstdPath()
-		if z == "" {
-			return nil, errNoZstd
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
 		}
-		return exec.Command(z, "-dcq", "--", path).Output()
+		defer f.Close()
+		return io.ReadAll(io.LimitReader(zstd.NewReader(f), qlogMost))
 	default:
 		return os.ReadFile(path)
 	}
 }
 
-var errNoZstd = fmt.Errorf("reading this comma's logs needs zstd, which isn't installed")
+// qlogMost is more than a minute's log ever unpacks to; a damaged one could claim anything.
+const qlogMost = 256 << 20
 
-func zstdPath() string {
-	if p, err := exec.LookPath("zstd"); err == nil {
-		return p
-	}
-	for _, p := range []string{"/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"} {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return ""
-}
-
-// gpsFromLog walks a stream of Cap'n Proto messages and returns the GPS fixes in it.
-func gpsFromLog(b []byte) []gpsPoint {
-	var pts []gpsPoint
+// tripFromLog walks a stream of Cap'n Proto messages and returns the GPS fixes in it, and how
+// the car moved.
+func tripFromLog(b []byte) (pts []gpsPoint, ms []motion) {
 	for len(b) >= 8 {
 		nseg := int(binary.LittleEndian.Uint32(b)) + 1
 		if nseg <= 0 || nseg > 512 {
@@ -124,10 +124,12 @@ func gpsFromLog(b []byte) []gpsPoint {
 		}
 		if p, ok := gpsFromEvent(b[hdr : hdr+seg0]); ok {
 			pts = append(pts, p)
+		} else if m, ok := motionFromEvent(b[hdr : hdr+seg0]); ok {
+			ms = append(ms, m)
 		}
 		b = b[total:]
 	}
-	return pts
+	return pts, ms
 }
 
 // structAt follows the struct pointer in word w of seg; ok=false for anything else.
@@ -177,12 +179,19 @@ func gpsFromEvent(seg []byte) (gpsPoint, bool) {
 	if math.IsNaN(p.alt) || math.Abs(p.alt) > 20000 {
 		p.alt = 0
 	}
+	if dw > 0 {
+		p.mono = float64(binary.LittleEndian.Uint64(seg[ev*8:])) / 1e9
+	}
+	p.fixed = len(d) > 60 && d[60]&1 != 0
 	return p, true
 }
 
 // cleanTrack sorts fixes by time, drops repeats and impossible jumps.
 func cleanTrack(pts []gpsPoint) []gpsPoint {
 	sort.SliceStable(pts, func(i, j int) bool { return pts[i].t < pts[j].t })
+	if slices.ContainsFunc(pts, func(p gpsPoint) bool { return p.fixed }) {
+		pts = slices.DeleteFunc(pts, func(p gpsPoint) bool { return !p.fixed })
+	}
 	var out []gpsPoint
 	for _, p := range pts {
 		if n := len(out); n > 0 {
@@ -226,8 +235,6 @@ func tripPath(outdir, stamp string) string {
 	return filepath.Join(outdir, stamp+"__track.gpx")
 }
 
-var zstdNoteOnce sync.Once
-
 // makeTrip writes the drive's track and its map, when trips are on. Never fails the drive.
 func makeTrip(segs []string, outdir, stamp string) {
 	if !withTrips() {
@@ -254,32 +261,60 @@ func makeTrack(segs []string, outdir, stamp string) {
 			}
 		}
 	}
-	if len(logs) == 0 || outputFresh(out, logs) {
+	if len(logs) == 0 || outputFresh(out, logs) && trackIsCurrent(out) {
 		return
 	}
+	if err := trackFromLogs(logs, outdir, stamp); err != nil {
+		logf("      GPS track: %v", err)
+	}
+}
+
+// trackFromLogs writes the track of a drive whose logs are these, in order. When they give none,
+// a track that is there already stays.
+func trackFromLogs(logs []string, outdir, stamp string) error {
+	out := tripPath(outdir, stamp)
 	var pts []gpsPoint
+	var ms []motion
+	var bad int
+	var why error
 	for _, l := range logs {
 		b, err := qlogBytes(l)
-		if err == errNoZstd {
-			zstdNoteOnce.Do(func() { logf("      GPS track skipped: %v", err) })
-			return
-		}
-		if err != nil {
+		if err != nil && len(b) == 0 {
+			bad, why = bad+1, err
 			continue
 		}
-		pts = append(pts, gpsFromLog(b)...)
+		p, m := tripFromLog(b)
+		pts, ms = append(pts, p...), append(ms, m...)
+	}
+	if bad > 0 {
+		logf("      GPS track: %d of %d logs couldn't be read (%v)", bad, len(logs), why)
 	}
 	pts = cleanTrack(pts)
 	if len(pts) < 2 {
-		logf("      GPS track: no GPS fix in this drive's logs")
-		return
+		return errors.New("no GPS fix in this drive's logs")
 	}
+	pts = fillEnds(pts, ms)
 	if err := writeGPX(out, stamp, pts); err != nil {
-		logf("      GPS track couldn't be written: %v", err)
-		return
+		return fmt.Errorf("it couldn't be written: %w", err)
 	}
 	s := summarize(pts, filepath.Base(out))
 	logf("      GPS track: %s (%.1f km, %d points)", filepath.Base(out), s.DistanceKm, s.Points)
+	return nil
+}
+
+// trackMaker is written into each track. One without the number is from before the start and the
+// end were right, and is made again when its logs are at hand.
+const trackMaker = "Comma Sync, track 2"
+
+func trackIsCurrent(gpx string) bool {
+	f, err := os.Open(gpx)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 200)
+	n, _ := io.ReadFull(f, b)
+	return bytes.Contains(b[:n], []byte(`"`+trackMaker+`"`))
 }
 
 func fileExists(p string) bool {
@@ -290,7 +325,7 @@ func fileExists(p string) bool {
 func writeGPX(out, name string, pts []gpsPoint) error {
 	var b bytes.Buffer
 	b.WriteString(xml.Header)
-	b.WriteString(`<gpx version="1.1" creator="Comma Sync" xmlns="http://www.topografix.com/GPX/1/1">` + "\n")
+	b.WriteString(`<gpx version="1.1" creator="` + trackMaker + `" xmlns="http://www.topografix.com/GPX/1/1">` + "\n")
 	fmt.Fprintf(&b, "<trk><name>%s</name><trkseg>\n", xmlEscape(name))
 	for _, p := range pts {
 		fmt.Fprintf(&b, `<trkpt lat="%.7f" lon="%.7f"><ele>%.1f</ele><time>%s</time></trkpt>`+"\n",

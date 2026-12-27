@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -43,20 +42,32 @@ func mapStyles() []bool {
 // The note in a map file: how it was drawn, so that it's known when to draw it again.
 const mapNote, mapNoteStreets = "comma-sync-map 1", "comma-sync-map 1 streets"
 
-// streetsDown: the map service couldn't be reached in this run, so later drives don't wait
-// for it as well.
-var streetsDown atomic.Bool
+// streetsDown is why there were no streets when they were last asked for in this run, and when
+// that was. The drives right after that don't wait for them as well; mendMaps adds them later.
+var streetsDown struct {
+	why   error
+	until time.Time
+}
+
+func streetsWanted() bool {
+	return mapStreets() && (streetsDown.why == nil || time.Now().After(streetsDown.until))
+}
 
 // makeTripMap draws the maps of a drive that has a track, except those that are good already.
 func makeTripMap(outdir, stamp string) error {
 	gpx := tripPath(outdir, stamp)
 	todo := map[bool]string{} // dark or not: the note in the one there is now
-	for _, dark := range mapStyles() {
+	styles := mapStyles()
+	// One in the other style, from before the track changed, would go on showing the old one.
+	if other := !styles[0]; len(styles) == 1 && fileExists(mapPath(outdir, stamp, other)) && !outputFresh(mapPath(outdir, stamp, other), []string{gpx}) {
+		styles = append(styles, other)
+	}
+	for _, dark := range styles {
 		note, out := "", mapPath(outdir, stamp, dark)
 		if outputFresh(out, []string{gpx}) {
 			note = noteOf(out)
 		}
-		if note != mapNoteStreets && (note != mapNote || (mapStreets() && !streetsDown.Load())) {
+		if note != mapNoteStreets && (note != mapNote || streetsWanted()) {
 			todo[dark] = note
 		}
 	}
@@ -68,12 +79,12 @@ func makeTripMap(outdir, stamp string) error {
 		return errors.New("the track has no points in it")
 	}
 	var tiles map[tileID]*mapTile
-	if mapStreets() && !streetsDown.Load() {
+	if streetsWanted() {
 		var err error
 		if tiles, err = fetchTiles(newMapView(pts, false).tiles()); err != nil {
-			streetsDown.Store(true)
-			logf("      trip map: no streets on it for now, they couldn't be fetched (%v)", err)
+			logf("      trip map: no streets on it for now (%v)", err)
 		}
+		streetsDown.why, streetsDown.until = err, time.Now().Add(2*time.Minute)
 	}
 	kind := mapNote
 	if tiles != nil {
@@ -98,6 +109,43 @@ func makeTripMap(outdir, stamp string) error {
 	return nil
 }
 
+// mendMaps adds the streets to the maps in the footage folder that were made without them,
+// because the map service couldn't be reached then. It comes at the end of a run.
+func mendMaps() {
+	if !withTrips() || !mapStreets() {
+		return
+	}
+	es, _ := os.ReadDir(rootDir())
+	var bare []string
+	for _, e := range es {
+		outdir := filepath.Join(rootDir(), e.Name())
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		for _, dark := range mapStyles() {
+			if noteOf(mapPath(outdir, e.Name(), dark)) == mapNote && fileExists(tripPath(outdir, e.Name())) {
+				bare = append(bare, e.Name())
+				break
+			}
+		}
+	}
+	if len(bare) == 0 {
+		return
+	}
+	logf("==> Adding the streets to %d trip map(s) made without them", len(bare))
+	streetsDown.why = nil
+	for i, stamp := range bare {
+		err := makeTripMap(filepath.Join(rootDir(), stamp), stamp)
+		if streetsDown.why != nil {
+			logf("      not now, for %d of them. The next sync tries again, and so does opening one from Index Drives.", len(bare)-i)
+			return
+		}
+		if err != nil {
+			logf("      %s: %v", stamp, err)
+		}
+	}
+}
+
 func noteOf(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -114,7 +162,8 @@ func noteOf(path string) string {
 }
 
 // cmdTripMap makes sure a drive's map is there and says where: {"file":"…"}, and with both
-// kinds the dark one as well, {"file":"…","dark":"…"}. The apps ask when the map is opened,
+// kinds the dark one as well, {"file":"…","dark":"…"}. "noStreets" says why the streets that
+// should be on it aren't. The apps ask when the map is opened,
 // so that drives from before there were maps get one too.
 func cmdTripMap(stamp string) error {
 	if stamp != filepath.Base(stamp) || strings.HasPrefix(stamp, ".") {
@@ -124,6 +173,7 @@ func cmdTripMap(stamp string) error {
 	if !fileExists(tripPath(outdir, stamp)) {
 		return errors.New("this drive has no GPS track")
 	}
+	mapTries = 2 // someone is waiting for it
 	if err := makeTripMap(outdir, stamp); err != nil {
 		return fmt.Errorf("the map couldn't be made: %w", err)
 	}
@@ -131,6 +181,9 @@ func cmdTripMap(stamp string) error {
 	made := map[string]string{"file": mapPath(outdir, stamp, styles[0])}
 	if len(styles) > 1 {
 		made["dark"] = mapPath(outdir, stamp, true)
+	}
+	if err := streetsDown.why; err != nil {
+		made["noStreets"] = err.Error()
 	}
 	out, _ := json.Marshal(made)
 	fmt.Println(string(out))

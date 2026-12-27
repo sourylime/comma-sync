@@ -34,7 +34,7 @@ func walk(w *syncRun, at map[int]string) string {
 		}
 		applyLive()
 		p := currentPlan(os.Getenv)
-		switch s, d := w.next(p); s {
+		switch s, d, todo := w.next(p); s {
 		case stepDownload:
 			r := pop(&w.toDownload)
 			w.toStitch = append(w.toStitch, r)
@@ -45,7 +45,7 @@ func walk(w *syncRun, at map[int]string) string {
 			w.drives = append(w.drives, w.last)
 			out = append(out, "s"+r)
 		case stepExtras:
-			for _, x := range d.lacks(p) {
+			for _, x := range todo {
 				d.tried[x.kind] = true
 			}
 			out = append(out, "x"+d.route)
@@ -78,7 +78,7 @@ func TestRunOrder(t *testing.T) {
 		{"extras put off", []string{"WITH_360=1", "EXTRAS_LAST=0"}, map[int]string{5: last}, "d1 d2 d3 s1 x1 s2 s3 x2 x3"},
 		{"extras no longer put off", []string{"WITH_360=1"}, map[int]string{5: right}, "d1 d2 d3 s1 s2 x2 s3 x3 x1"},
 		{"an extra switched on late", []string{"EXTRAS_LAST=0"}, map[int]string{5: `{"WITH_VERTICAL":"1"}`}, "d1 d2 d3 s1 s2 x2 s3 x3 x1"},
-		{"a second extra switched on at the end", []string{"WITH_360=1"}, map[int]string{8: `{"WITH_COMBINED":"1"}`}, "d1 d2 d3 s1 s2 s3 x1 x2 x1 x2 x3"},
+		{"a second extra switched on at the end", []string{"WITH_360=1"}, map[int]string{8: `{"WITH_COMBINED":"1"}`}, "d1 d2 d3 s1 s2 s3 x1 x2 x1 x2 x3 x3"},
 		{"extras switched off", []string{"WITH_360=1"}, map[int]string{7: `{"WITH_360":"0"}`}, "d1 d2 d3 s1 s2 s3 x1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

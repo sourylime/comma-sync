@@ -56,8 +56,7 @@
     <h2>Trip maps</h2>
     <div class="card">
       <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
-        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.</small>
-        <small class="caution hidden" id="zstdNote" data-icon="warn"><span>Reading newer comma logs needs zstd. In a terminal, run: <code class="selectable" id="zstdCmd"></code></span></small></div></div>
+        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.</small></div></div>
       <div class="set"><label class="pick">Map style
         <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label>
         <small>Both saves a light and a dark map of each drive. This stays as it is when the app's own appearance changes.</small></div>
@@ -67,8 +66,8 @@
     <h2>Extra videos</h2>
     <div class="card">
       <div class="set"><label class="pick">Video format
-        <select id="extrasCodec"><option value="h264">H.264</option><option value="h265">H.265</option></select></label>
-        <small>H.264 plays on nearly everything. H.265 is newer: older phones, TVs and computers may not play it, and without an NVIDIA card it can take longer to make. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.</small></div>
+        <select id="extrasCodec"><option value="auto">Automatic</option><option value="h264">H.264</option><option value="h265">H.265</option></select></label>
+        <small>Automatic picks the one this computer makes faster<span id="faster"></span>. H.264 plays on nearly everything; older phones, TVs and computers may not play H.265. Videos you already have stay as they are. The two largest 360/180 qualities are always H.265.</small></div>
       <div class="set"><label class="pick">NVIDIA card for the extra videos
         <select id="nvCard" disabled><option value="">Automatic</option></select></label>
         <small id="nvNote">The combined, 360/180 and vertical videos are made on your NVIDIA card when possible. If you have more than one, choose which. This counts from the next sync.</small></div>
@@ -79,6 +78,8 @@
     <div class="card">
       <div class="set"><label class="pick">Appearance
         <select id="theme"><option value="auto">Follow the system</option><option value="light">Light</option><option value="dark">Dark</option></select></label></div>
+      <div class="set opt"><input type="checkbox" id="indexOnOpen" aria-label="Reload the drives each time Index Drives is opened" /><div>Reload the drives each time Index Drives is opened
+        <small>Looks through your footage folder and at your comma again, so the list is always current. Off: the list stays as it was until you click its reload button.</small></div></div>
       <div class="set opt"><input type="checkbox" id="tray" aria-label="Keep running in the tray" /><div>Keep running in the tray when the window is closed
         <small>An icon by the clock with the progress, Sync New and Stop. Off: closing the main window quits.</small>
         <small class="bad hidden" id="trayError"></small></div></div>
@@ -95,7 +96,6 @@
       <dl>
         <dt>Version</dt><dd class="selectable" id="version"></dd>
         <dt>ffmpeg</dt><dd class="selectable" id="ffmpeg"></dd>
-        <dt>zstd (trip maps)</dt><dd class="selectable" id="zstd"></dd>
       </dl>
       <div class="set row"><button class="btn" id="logs">Show Logs</button><button class="btn" id="check">Check for Updates</button><button class="btn primary hidden" id="get">Download</button><small id="checked"></small></div>
     </div>

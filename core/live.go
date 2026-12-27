@@ -107,7 +107,7 @@ type plan struct {
 	allFirst   bool    // download every drive before stitching any
 	extrasLast bool    // make the extra videos once every drive's own videos are done
 	cleanRaw   bool    // delete raw chunks once everything asked for is there
-	h265       bool    // in H.265; one that is there or being made isn't made again for it
+	codec      string  // h264, h265 or auto; one that is there or being made isn't made again for it
 	extras     []extra // the extra videos to make
 }
 
@@ -116,7 +116,7 @@ func currentPlan(get func(string) string) plan {
 		allFirst:   get("SYNC_ORDER") != "per-drive",
 		extrasLast: get("EXTRAS_LAST") != "0",
 		cleanRaw:   get("CLEAN_RAW") == "1",
-		h265:       wantsH265(get),
+		codec:      codecWanted(get),
 		extras:     wantedExtras(get),
 	}
 }
@@ -161,8 +161,9 @@ func (p plan) changesFrom(old plan) []string {
 		}
 		out = append(out, "Switched: extra videos to make: "+now)
 	}
-	if p.h265 != old.h265 {
-		pick(p.h265, "Switched: extra videos from now on are H.265", "Switched: extra videos from now on are H.264")
+	if p.codec != old.codec {
+		out = append(out, "Switched: extra videos from now on are "+map[string]string{"h264": "H.264", "h265": "H.265",
+			"auto": "in the format this computer makes faster"}[p.codec])
 	}
 	if p.cleanRaw != old.cleanRaw {
 		pick(p.cleanRaw, "Switched: raw chunks are deleted once a drive's videos are checked",

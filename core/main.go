@@ -19,6 +19,7 @@ func usage() {
 
 Usage:
   comma-sync discover               Find the comma, print its IP (JSON)
+  comma-sync maps <route>...         Make the trip maps of finished drives again, from the logs on the comma
   comma-sync gpu [--json]           Report which video encoder will be used, and why (JSON: the NVIDIA cards)
   comma-sync list [--json]          List drives on this computer + still on the comma
   comma-sync sync [--json]          Download new drives and stitch them
@@ -26,6 +27,7 @@ Usage:
   comma-sync download <route> [--json]   Download one drive's chunks only (no stitch)
   comma-sync batch <route...> [--json]   Process several drives (all transfers, then stitches)
   comma-sync space <folder...>      Room left on the drives these folders are on (JSON)
+  comma-sync pictures <folder> <route>=<name>  Save a small still of a drive that is still on the comma
   comma-sync tripmap <drive folder> Draw a drive's map from its GPS track, print where it is (JSON)
   comma-sync update-check [--json]  Check GitHub for a newer release
   comma-sync version
@@ -137,9 +139,9 @@ func main() {
 	// The query commands answer with ONE document on stdout, so nothing else may be
 	// written there; events raised while they work go to stderr.
 	switch os.Args[1] {
-	case "list", "discover", "space", "tripmap", "update-check":
+	case "list", "discover", "space", "tripmap", "pictures", "update-check":
 		eventsToStderr = true
-	case "sync", "batch", "download", "restitch":
+	case "sync", "batch", "download", "restitch", "maps":
 		prepareWork()
 		defer removeTempDir()
 	}
@@ -224,6 +226,15 @@ func main() {
 			fail(err)
 		}
 
+	case "maps":
+		if len(positional) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: comma-sync maps <route> [route...]")
+			os.Exit(2)
+		}
+		if err := cmdMaps(positional); err != nil {
+			fail(err)
+		}
+
 	case "space":
 		type room struct {
 			Free  int64 `json:"free"`
@@ -247,12 +258,24 @@ func main() {
 			fail(err)
 		}
 
+	case "pictures":
+		if len(positional) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: comma-sync pictures <folder> <route>=<name> [...]")
+			os.Exit(2)
+		}
+		if err := cmdPictures(positional[0], positional[1:]); err != nil {
+			fail(err)
+		}
+
 	case "gpu":
 		if jsonProgress {
 			printNvidiaCards()
 		} else {
 			reportGPU()
 		}
+
+	case "video-format":
+		cmdVideoFormat()
 
 	case "update-check":
 		cmdUpdateCheck(os.Args[2:])

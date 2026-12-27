@@ -45,6 +45,28 @@ func findTool(_ name: String) -> String? {
 
 // MARK: - Processes
 
+// Which format this Mac makes the extra videos in faster, as the core measured it. The first
+// time that takes a second or two.
+func fasterVideoFormat() async -> String? {
+    await Task.detached(priority: .utility) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Paths.core)
+        p.arguments = ["video-format", "--json"]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = Paths.searchPath
+        p.environment = env
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        struct Answer: Decodable { let best: String }
+        guard let line = data.split(separator: 0x0A).last, let a = try? JSONDecoder().decode(Answer.self, from: line) else { return nil }
+        return a.best == "h265" ? "H.265" : "H.264"
+    }.value
+}
+
 // Kill a process and all of its descendants (the core -> ffmpeg).
 private func childPids(_ pid: pid_t) -> [pid_t] {
     let p = Process()
@@ -139,7 +161,7 @@ final class SyncRunner: ObservableObject {
 
     var driveCounter: String {
         guard batchTotal > 0, driveIndex > 0 else { return "" }
-        return (drivePhase == "extras" ? "Extra videos · drive " : "Drive ") + "\(driveIndex)/\(batchTotal)"
+        return (drivePhase == "extras" ? "Extra video " : "Drive ") + "\(driveIndex)/\(batchTotal)"
     }
     var tallyText: String {
         if drivePhase == "download" { return "\(transferredRoutes.count) transferred" }

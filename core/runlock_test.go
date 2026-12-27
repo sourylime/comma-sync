@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -44,10 +45,12 @@ func TestSecondRunIsRefused(t *testing.T) {
 // Scratch of a run that died is removed; a live run's is not, however old.
 func TestSweepKeepsLiveRunsScratch(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	for _, v := range []string{"TMPDIR", "TMP", "TEMP"} { // the last two on Windows
+		t.Setenv(v, tmp)
+	}
 	// A process that has certainly exited.
-	cmd := exec.Command("true")
-	cmd.Run()
+	cmd := exec.Command(os.Args[0], "-test.list", "^$")
+	must(t, cmd.Run())
 	dead := filepath.Join(tmp, fmt.Sprintf("%s%d-x", runTempPrefix, cmd.Process.Pid))
 	live := filepath.Join(tmp, fmt.Sprintf("%s%d-y", runTempPrefix, os.Getppid()))
 	os.MkdirAll(dead, 0o755)
@@ -62,7 +65,16 @@ func TestSweepKeepsLiveRunsScratch(t *testing.T) {
 }
 
 func TestMissingVolume(t *testing.T) {
-	if missingVolume("/Volumes/surely-not-a-drive-xyz/Comma Footage") != "surely-not-a-drive-xyz" {
+	gone, name := "/Volumes/surely-not-a-drive-xyz/Comma Footage", "surely-not-a-drive-xyz"
+	if runtime.GOOS == "windows" {
+		for name = range strings.SplitSeq("Q: R: V: W: Y:", " ") {
+			if _, err := os.Stat(name + `\`); err != nil {
+				break
+			}
+		}
+		gone = name + `\Comma Footage`
+	}
+	if missingVolume(gone) != name {
 		t.Fatal("an unplugged drive wasn't noticed")
 	}
 	if missingVolume(t.TempDir()) != "" {

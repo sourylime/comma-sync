@@ -12,6 +12,7 @@ import (
 	mrand "math/rand"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -194,7 +195,7 @@ func (fc *fakeComma) exec(cmd string, in io.Reader, out io.Writer) int {
 type sftpFS struct{ root string }
 
 func (f sftpFS) local(p string) string {
-	return filepath.Join(f.root, strings.TrimPrefix(filepath.Clean(p), "/data/media/0/realdata"))
+	return filepath.Join(f.root, strings.TrimPrefix(path.Clean(p), "/data/media/0/realdata"))
 }
 func (f sftpFS) Fileread(r *sftp.Request) (io.ReaderAt, error) { return os.Open(f.local(r.Filepath)) }
 func (f sftpFS) Filewrite(r *sftp.Request) (io.WriterAt, error) {

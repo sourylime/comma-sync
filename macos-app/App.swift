@@ -123,6 +123,7 @@ struct MenuBarContent: View {
     // An open window comes forward; a second copy of the main window is never made.
     private func show(_ id: String) {
         if !bringForward(id) { openWindow(id: id); NSApp.activate(ignoringOtherApps: true) }
+        if id == "drives" { model.drivesOpened() }
     }
 }
 
@@ -133,7 +134,10 @@ struct SyncMenuItems: View {
 
     var body: some View {
         Button("Sync New") {
-            if model.syncOrder == .choose && !bringForward("drives") { openWindow(id: "drives") }
+            if model.syncOrder == .choose {
+                if !bringForward("drives") { openWindow(id: "drives") }
+                model.drivesOpened()
+            }
             NSApp.activate(ignoringOtherApps: true)
             model.syncNew()
         }

@@ -1,0 +1,69 @@
+name: Keep the caches warm
+
+# A release compiles little when main has everything it needs ready: the bundled ffmpeg (nine
+# minutes), the Rust libraries (four) and Go's. This makes what is missing and publishes nothing.
+# GitHub drops a cache nobody used for a week, hence the schedule.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  ffmpeg:
+    name: The Mac app's ffmpeg
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: core/go.sum
+      - id: tools
+        uses: actions/cache@v4
+        with:
+          path: macos-app/tools
+          key: macos-tools-${{ hashFiles('macos-app/build-ffmpeg.sh') }}   # as in release.yml
+      - if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          for t in cmake nasm pkgconf; do command -v "$t" >/dev/null || brew install "$t"; done
+          bash macos-app/build-ffmpeg.sh macos-app/tools "$RUNNER_TEMP/ffmpeg-build"
+      - name: Go's libraries, for both kinds of Mac
+        working-directory: core
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /dev/null .
+          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /dev/null .
+
+  libraries:
+    name: The app's libraries (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]   # as in release.yml
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            librsvg2-dev patchelf libayatana-appindicator3-dev
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: core/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui/src-tauri
+          shared-key: app-${{ matrix.os }}
+      - name: Build it once, without packing it
+        shell: bash
+        run: |
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          mkdir -p gui/src-tauri/binaries
+          (cd core && go build -trimpath -ldflags "-s -w" -o "../gui/src-tauri/binaries/comma-sync-${triple}${ext}" .)
+          cd gui/src-tauri && cargo build --release --features tauri/custom-protocol

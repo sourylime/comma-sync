@@ -111,3 +111,11 @@ func TestNewestRelease(t *testing.T) {
 		t.Errorf("beta: got %v %s", r, v)
 	}
 }
+
+func TestHelperIsNoInstallerToWindows(t *testing.T) {
+	for _, w := range []string{"install", "setup", "update", "patch"} {
+		if strings.Contains(helperName, w) {
+			t.Errorf("%s: Windows asks for an administrator for a program with %q in its name", helperName, w)
+		}
+	}
+}

@@ -32,7 +32,7 @@ func TestStitchedCacheNeverRemembersFailures(t *testing.T) {
 	}
 	good := os.Getenv("PATH")
 
-	t.Setenv("PATH", "/usr/bin:/bin") // no ffprobe here
+	t.Setenv("PATH", t.TempDir()) // no ffprobe here
 	if d := listStitched(); len(d) != 0 {
 		t.Fatalf("listed %d drives with no ffprobe available", len(d))
 	}
@@ -47,7 +47,7 @@ func TestStitchedCacheNeverRemembersFailures(t *testing.T) {
 		t.Fatalf("after ffprobe restored: %+v", d)
 	}
 
-	t.Setenv("PATH", "/usr/bin:/bin") // remembered now: no ffprobe needed for unchanged files
+	t.Setenv("PATH", t.TempDir()) // remembered now: no ffprobe needed for unchanged files
 	if again := listStitched(); len(again) != 1 || again[0].Segments != 2 {
 		t.Fatalf("cached scan differs: %+v", again)
 	}

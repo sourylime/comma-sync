@@ -63,7 +63,8 @@ import (
 //	HWENC=vaapi               opt in to VAAPI (see the measurement below)
 //	HWENC=nvenc               require NVENC rather than falling back
 //	NVENC_GPU=<n>|GPU-...     which card, by the number or the id nvidia-smi gives it
-//	EXTRAS_CODEC=h264|h265    what the extra videos are made in, on any encoder
+//	EXTRAS_CODEC=h264|h265|auto  what the extra videos are made in, on any encoder;
+//	                          auto: whichever this computer makes faster (codecspeed.go)
 //	NVENC_CODEC=h264|hevc     encoder family
 //	NVENC_PRESET=p1..p7       NVENC speed/quality
 //	NVDEC=0                   keep decode on the CPU (required on pre-Maxwell
@@ -366,7 +367,8 @@ func videoEncodeArgs(fc, bitrate, crf string) (pre []string, outFC, mapLabel str
 type encodeArgs func(fc, bitrate, crf string) (pre []string, outFC, mapLabel string, enc []string)
 
 // extraEncoder is what an extra video of w x h pixels is encoded with: H.264, which plays on nearly
-// everything, or H.265 when EXTRAS_CODEC asks for it and something here can make it.
+// everything, or H.265 when EXTRAS_CODEC asks for it (or "auto" finds it faster, codecspeed.go)
+// and something here can make it.
 func extraEncoder(w, h int) encodeArgs {
 	if wantsH265(os.Getenv) {
 		if e := hevcEncoder(w, h); e != nil {
@@ -377,11 +379,23 @@ func extraEncoder(w, h int) encodeArgs {
 }
 
 func wantsH265(get func(string) string) bool {
-	switch strings.ToLower(strings.TrimSpace(get("EXTRAS_CODEC"))) {
-	case "h265", "hevc":
+	switch codecWanted(get) {
+	case "h265":
 		return true
+	case "auto":
+		return h265IsFaster()
 	}
 	return false
+}
+
+func codecWanted(get func(string) string) string {
+	switch v := strings.ToLower(strings.TrimSpace(get("EXTRAS_CODEC"))); v {
+	case "h265", "auto":
+		return v
+	case "hevc":
+		return "h265"
+	}
+	return "h264"
 }
 
 var hevcFound sync.Map // "8192x4096" -> func() encodeArgs

@@ -18,7 +18,7 @@ const DEFAULTS = {
   clean: false,            // delete raw chunks after stitching
   combined: false, primaryCam: "road", secondaryCam: "wide", tertiaryCam: "driver",
   with360: false, vrView: "360", vrQuality: "best", // what the 360/180 video shows, see VR
-  extrasCodec: "h264",     // or h265: what the extra videos are made in
+  extrasCodec: "auto",     // h264 or h265: what the extra videos are made in; auto = what is made faster here
   withVertical: false, verticalPos: "bottom",
   syncOrder: "oldest",     // oldest, newest, choose
   atRiskFirst: true,
@@ -30,6 +30,7 @@ const DEFAULTS = {
   nvCard: "",              // which NVIDIA card makes the extra videos, by its id; empty = automatic
   trips: false, mapStreets: true,
   mapStyle: "",            // light, dark, both; set once, from how the system looks
+  indexOnOpen: true,       // scan each time the drives window opens, or only when asked to
   tray: false,
   taskbar: true,
   notifyOn: true,
@@ -174,7 +175,7 @@ export const ask = (title, body, ok, cancel = null) => invoke("ask", { title, bo
 export const say = (title, body) => ask(title, body, "OK");
 
 export const install = (tool) => onWindows
-  ? "winget install " + { ffmpeg: "Gyan.FFmpeg", zstd: "Meta.Zstandard" }[tool]
+  ? "winget install " + { ffmpeg: "Gyan.FFmpeg" }[tool]
   : "sudo apt install " + tool;
 export const reopen = onWindows ? " Then close Comma Sync and open it again." : "";
 
