@@ -231,7 +231,7 @@ struct DrivesView: View {
                 if !mapsToRedo.isEmpty {
                     Button("Redo Maps (\(mapsToRedo.count))") { model.redoMaps(mapsToRedo.map(\.route)) }
                         .fixedSize().disabled(folders.blockReason != nil)
-                        .help("Makes the trip maps of the selected drives again, from the small GPS logs the comma still has. Their videos stay as they are.")
+                        .help("Makes the trip maps of the selected drives again, from the GPS track saved with each. Only a drive without a good one asks the comma for its small GPS logs. Their videos stay as they are.")
                 }
                 Button(selectionTitle) { model.process(drives.filter { selection.contains($0.route) }, skipSynced: false) }
                     .fixedSize()
@@ -253,9 +253,9 @@ struct DrivesView: View {
         }
     }
 
-    // Selected drives that are finished and whose GPS logs the comma still has.
+    // Selected drives that are finished and have a GPS track here, or logs for one on the comma.
     private var mapsToRedo: [Drive] {
-        drives.filter { selection.contains($0.route) && $0.alreadySynced && $0.onDevice }
+        drives.filter { selection.contains($0.route) && ($0.trip != nil || $0.alreadySynced && $0.onDevice) }
     }
 
     private var selectionTitle: String {

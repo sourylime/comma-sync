@@ -12,9 +12,8 @@ cross-platform tool: one shared engine, with native front-ends per OS.
               │  re-stitch · audio · USB      │
               └──────────────────────────────┘
                  ▲            ▲            ▲
-          macOS app      Linux GUI     Windows GUI
-         (SwiftUI)     └─── one cross-platform GUI ───┘
-                          (Tauri / Flutter / Qt)
+          macOS app       Linux app     Windows app
+         (SwiftUI)     └──────── one app (Tauri) ───────┘
 ```
 
 The engine is now a single self-contained **core binary** (Go) that every front-end
@@ -77,11 +76,8 @@ platform's artifact to each GitHub Release.
 
 GitHub's hosted runners (`ubuntu-latest`, `macos-latest`, `windows-latest`) act as the
 test bench, so changes for a platform you don't own still get built and checked
-automatically. The workflow in `.github/workflows/ci.yml` already has commented matrix
-stubs for the Go core and GUI jobs — adding a phase means filling those in.
+automatically. The workflow is [`ci.yml`](.github/workflows/ci.yml).
 
 ## Contributing
 
-Fork, branch, PR. Especially wanted: the **Go core**, a **Linux/Windows GUI**, and
-anyone who can test on real Linux/Windows hardware. See the Contributing section of the
-[README](README.md).
+Fork, branch, PR. Especially wanted: anyone who can test on real Linux and Windows hardware.

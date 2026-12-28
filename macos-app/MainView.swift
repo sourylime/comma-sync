@@ -93,16 +93,19 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             let stacked = geo.size.width < 780 && geo.size.height >= 690
+            let side = min(max(geo.size.width * 0.38, 306), 360)
+            // How large the progress is shown, from the room there is for it.
+            let scale = min(1.8, max(0.82, min((geo.size.width - (stacked ? 28 : side + 42)) / 520, geo.size.height / (stacked ? 860 : 640))))
             VStack(spacing: 12) {
                 banners
                 if stacked {
                     fitted { stackedSettings(compact: $0) }.layoutPriority(1)
-                    work.frame(minHeight: runner.isRunning ? 230 : 170)
+                    work(scale).frame(minHeight: runner.isRunning ? 290 : 170)
                 } else {
                     HStack(alignment: .top, spacing: 14) {
                         fitted { sideSettings(compact: $0) }
-                            .frame(width: min(max(geo.size.width * 0.38, 306), 360))
-                        work
+                            .frame(width: side)
+                        work(scale)
                     }
                 }
             }
@@ -150,7 +153,7 @@ struct ContentView: View {
     }
 
     // The buttons, how far the run is, and what it says.
-    private var work: some View {
+    private func work(_ scale: Double) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 if runner.isRunning {
@@ -169,7 +172,7 @@ struct ContentView: View {
                     .controlSize(.large).buttonStyle(.borderedProminent).disabled(outputDir.isEmpty)
                 }
             }
-            if runner.isRunning { progressBlock }
+            if runner.isRunning { progressBlock(scale) }
             logView
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -385,30 +388,9 @@ struct ContentView: View {
 
     // MARK: progress + log
 
-    private var progressBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !runner.batchLabel.isEmpty {
-                Text(runner.batchLabel).font(.caption).foregroundStyle(.secondary)
-            }
-            if let p = runner.progress {
-                ProgressView(value: p)
-                let numbers = ["\(Int(p * 100))%", runner.rateMBps.map { String(format: "%.1f MB/s", $0) }, runner.transferSummary]
-                    .compactMap { $0 }.joined(separator: " · ")
-                ViewThatFits(in: .horizontal) {
-                    HStack { Text(numbers).monospacedDigit(); Spacer(); Text(runner.statusLine) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(numbers).monospacedDigit()
-                        Text(runner.statusLine).truncationMode(.middle)
-                    }
-                }
-                .lineLimit(1).font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(runner.statusLine.isEmpty ? "Working…" : runner.statusLine)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+    private func progressBlock(_ scale: Double) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProgressPanel(step: runner.step(model.index.drives), scale: scale)
             if runner.linkWiFi && !wifiTipDismissed && runner.transferring {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "lightbulb").foregroundStyle(.yellow)
@@ -521,6 +503,7 @@ struct ContentView: View {
 
 // The name and the Settings button share the bar with the window's own buttons.
 private struct MainToolbar: ViewModifier {
+    @EnvironmentObject var maps: MapStore  // a dot on Settings… says that there are newer maps
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content.toolbar(removing: .title).toolbar { name; settings }
@@ -541,8 +524,13 @@ private struct MainToolbar: ViewModifier {
 
     private var settings: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            SettingsLink { Label("Settings…", systemImage: "gearshape").labelStyle(.titleAndIcon) }
-                .help("Sync order, automatic sync, speed limit, notifications, updates…")
+            SettingsLink {
+                HStack(spacing: 5) {
+                    Label("Settings…", systemImage: "gearshape").labelStyle(.titleAndIcon)
+                    if !maps.old.isEmpty { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityLabel(maps.oldText) }
+                }
+            }
+            .help(maps.old.isEmpty ? "Sync order, automatic sync, speed limit, notifications, updates…" : maps.oldText + ": see Maps in Settings")
         }
     }
 }

@@ -3,11 +3,13 @@ import AppKit
 
 // Comma Sync ▸ Settings… (⌘,): how syncs run, automatic syncing, extras and display.
 struct SettingsView: View {
+    @EnvironmentObject var maps: MapStore
     var body: some View {
         TabView {
             SyncSettings().tabItem { Label("Sync", systemImage: "arrow.down.circle") }
             ConnectionSettings().tabItem { Label("Connection", systemImage: "wifi") }
             OutputSettings().tabItem { Label("Outputs", systemImage: "film") }
+            MapSettings().tabItem { Label(maps.old.isEmpty ? "Maps" : "Maps (\(maps.old.count))", systemImage: "map") }
             DisplaySettings().tabItem { Label("Display", systemImage: "menubar.rectangle") }
             AboutSettings().tabItem { Label("About", systemImage: "info.circle") }
         }
@@ -117,31 +119,11 @@ private struct ConnectionSettings: View {
 }
 
 private struct OutputSettings: View {
-    @EnvironmentObject var model: AppModel
-    @AppStorage("withTrips") private var withTrips = false
-    @AppStorage("mapStreets") private var mapStreets = true
-    @AppStorage("mapStyle") private var mapStyle = "light"
     @AppStorage("extrasCodec") private var extrasCodec = "auto"
     @State private var faster: String?
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Make a trip map for each drive", isOn: $withTrips)
-                Text("Saves a map of the drive that opens in Preview (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Picker("Map style", selection: $mapStyle) {
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                    Text("Both").tag("both")
-                }
-                .pickerStyle(.segmented).disabled(!withTrips)
-                Text("Both saves a light and a dark map of each drive. This stays as it is when the app's own appearance changes.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Show streets on the map", isOn: $mapStreets).disabled(!withTrips)
-                Text("The streets come from OpenFreeMap, a free online map. Like any online map, it sees which area it's asked for. Your track and videos stay on this Mac. Off: the map shows the route on its own.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } header: { Text("Trip maps") }
             Section {
                 Picker("Video format", selection: $extrasCodec) {
                     Text("Automatic").tag("auto")
@@ -217,7 +199,7 @@ private struct AboutSettings: View {
             Section {
                 Toggle("Automatically check for updates", isOn: $autoUpdateCheck)
                     .onChange(of: autoUpdateCheck) { _, _ in model.checkForUpdate() }
-                Text("Tells you when a newer version is on GitHub. It only reads the public list of releases and sends no data.")
+                Text("Tells you when a newer version is on GitHub, and when there are newer maps than the ones you downloaded. It only reads what is public and sends no data.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Install updates for me", isOn: $oneClickUpdate).disabled(model.updateWhyNot != nil)
                 Text(model.updateWhyNot ?? "Adds an Update button next to the news of a new version. It asks once, then downloads it from GitHub, checks it, and opens the new version. Nothing is installed without that click. Off: the button opens the GitHub page, and you install it yourself.")

@@ -2,8 +2,8 @@
 // at most), so it also keeps track of the run for the other windows and the tray, and does
 // what goes on by itself: automatic syncs, notifications, the update check.
 import {
-  $, ask, bind, byteText, cameras, CAMS, canMake, Channel, chunksDir, copyText, diskText, emit, firstRun,
-  folderProblems, get, info, install, invoke, listen, live, onSetting, opts, plural, ready, reopen, say,
+  $, ask, bind, byteText, cameras, CAMS, canMake, Channel, chunksDir, copyText, diskText, el, emit, firstRun,
+  folderProblems, get, icon, info, install, invoke, listen, live, onSetting, opts, plural, ready, reopen, say,
   set, setBar, show, stampNow, VR, vrView,
 } from "./common.js";
 
@@ -18,6 +18,7 @@ const blank = () => ({
   total: 0, index: 0,      // "drive 3 of 7", as the core counts them
   phase: "", route: "",
   progress: null, rate: 0, status: "",
+  kind: "download", title: "", detail: "", mapsOnly: false, // the same for the large display
   transferred: new Set(), done: new Set(), failed: new Set(),
   watchable: new Set(),    // individual videos done, extra ones still to come
   cams: [], audio: true,   // what it downloads, settled when it started
@@ -29,7 +30,7 @@ let run = blank();
 let byItself = false; // the run under way is an automatic sync
 
 const counter = () => (run.total && run.index
-  ? `${run.phase === "extras" ? "Extra video" : "Drive"} ${run.index}/${run.total}` : "");
+  ? `${{ extras: "Extra video", maps: "Map" }[run.phase] || "Drive"} ${run.index}/${run.total}` : "");
 // While everything downloads first nothing is stitched yet, so "0 done" would read as stuck.
 function tally() {
   if (run.phase === "download") return `${run.transferred.size} transferred`;
@@ -57,6 +58,7 @@ function transferSummary() {
 async function start(args, routes = [], auto = false) {
   if (run.running || updating) return;
   run = blank();
+  if (args[0] === "maps") { run.phase = run.kind = "maps"; run.mapsOnly = true; }
   byItself = auto;
   run.running = true;
   run.routes = routes;
@@ -150,10 +152,16 @@ function apply(ev) {
         run.status = ev.phase === "stitch" ? "Stitching video…"
           : ev.phase === "analyze" ? (ev.message || "Analyzing") + "…"
           : `Rendering ${ev.message || "video"}…`;
+        Object.assign(run, stepWords(ev.phase, ev.message || ""));
+      } else if (ev.phase === "maps") {
+        run.rate = 0;
+        run.status = `Trip map: ${(ev.message || "drawing").toLowerCase().replace("gps", "GPS")}…`;
+        Object.assign(run, { kind: "maps", title: "Making the trip map", detail: ev.message || "" });
       } else {
         const checking = ev.message === "verifying"; // the bytes are in; comparing them with the comma's
         if (checking) run.rate = 0; else if (ev.rateMBps > 0) run.rate = ev.rateMBps;
         run.status = (checking ? "Verifying" : "Downloading") + (ev.route ? " · " + ev.route : "");
+        Object.assign(run, { kind: "download", title: checking ? "Checking the download" : "Downloading", detail: "" });
         if (ev.totalBytes > 0) {
           run.driveTotal = ev.totalBytes;
           run.driveBytes = ev.doneBytes || 0;
@@ -191,6 +199,7 @@ function apply(ev) {
       if (ev.total > 0) run.total = ev.total;
       if (ev.route) run.route = ev.route;
       run.phase = ev.phase || "";
+      if (PHASES[run.phase]) Object.assign(run, { kind: run.phase, title: PHASES[run.phase], detail: "" });
       if (ev.message) log("==> " + ev.message);
       break;
     case "link":
@@ -198,7 +207,7 @@ function apply(ev) {
       break;
     case "log":
     case "done":
-      run.progress = null;
+      if (run.kind !== "maps") run.progress = null; // maps come so quickly that the bar would only flicker
       log(ev.message);
       break;
     case "error":
@@ -241,22 +250,90 @@ function draw(now = false) {
   }
 }
 
+// The step under way in a few words, and what else there is to say about it.
+const PHASES = { download: "Downloading", stitch: "Stitching the videos", extras: "Making the extra videos", maps: "Making the trip map" };
+function stepWords(phase, said) {
+  const same = run.kind === "extras" ? "extras" : "stitch"; // some extra videos need the footage looked at again
+  if (phase === "stitch") return { kind: same, title: PHASES.stitch, detail: "" };
+  if (phase === "analyze") return { kind: same, title: said ? said[0].toUpperCase() + said.slice(1) : "Checking the footage", detail: "" };
+  const kind = /^(individual videos|audio)/.test(said) || said.endsWith(")") ? "stitch" : "extras";
+  const [, what, detail] = /^(.*?): (.*)$/.exec(said) || /^(.*) \((.*)\)$/.exec(said) || [, said || "video", ""];
+  return { kind, title: "Making the " + (what === "extras" ? "extra videos" : what), detail: detail.replace("/", " of ") };
+}
+const STEPS = { download: ["Download", "arrow"], stitch: ["Stitch", "film"], extras: ["Extras", "spark"], maps: ["Maps", "map"] };
+function stepsOfRun() {
+  if (run.mapsOnly) return ["maps"];
+  const has = run.sent || live(run.cams);
+  return Object.keys(STEPS).filter((k) => k === run.kind || (k === "extras" ? ["WITH_COMBINED", "WITH_360", "WITH_VERTICAL"].some((e) => has[e] === "1")
+    : k === "maps" ? get("trips") : true));
+}
+// "Mar 14, 8:05 AM", from the list of drives. A drive that isn't in it goes by its name.
+let stamps = null;
+function driveName(route) {
+  if (!route) return "";
+  if (!stamps?.has(route) && stamps?.last !== route) {
+    try { stamps = new Map(JSON.parse(localStorage.getItem("driveIndex")).drives.map((d) => [d.route, d.stamp])); } catch { stamps = new Map(); }
+    stamps.last = route; // looked for once
+  }
+  const m = /^(\d+)-(\d+)-(\d+)_(\d+)-(\d+)/.exec(stamps.get(route) || route);
+  return m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5]).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : route;
+}
+
+let shownSteps = "";
+function drawSteps() {
+  const all = stepsOfRun(), at = all.indexOf(run.kind);
+  if (shownSteps !== all + run.kind) {
+    shownSteps = all + run.kind;
+    $("steps").replaceChildren(...all.map((k, i) => {
+      const e = el("span", i < at ? "done" : i === at ? "on" : "");
+      e.append(icon(i < at ? "tick" : STEPS[k][1]), el("b", "", STEPS[k][0]));
+      return e;
+    }));
+    fitSteps();
+  }
+  const count = run.total && run.index ? `${{ extras: "Extra video", maps: "Map" }[run.phase] || "Drive"} ${run.index} of ${run.total}` : "";
+  const ready = new Set([...run.watchable, ...run.done]).size;
+  $("stepTitle").textContent = run.stopping ? "Stopping…" : run.title || "Starting";
+  $("percent").textContent = run.progress === null ? "" : Math.floor(run.progress * 100) + "%";
+  write($("stepWhich"), [count, driveName(run.route)]);
+  write($("figures"), [transferring() && run.rate ? run.rate.toFixed(1) + " MB/s" : "", ...transferSummary().split(" · "), run.detail,
+    run.kind === "extras" && ready ? `${plural(ready, "drive")} ${ready === 1 ? "is" : "are"} ready to watch` : ""]);
+}
+// One line that gets a little smaller rather than being cut off. It stays when there's nothing in it.
+function write(e, words) {
+  const text = words.filter(Boolean).join("  ·  ") || "\u00a0";
+  if (e.textContent === text) return;
+  e.textContent = text;
+  shrink(e);
+}
+function shrink(e) {
+  e.style.setProperty("--fit", 1);
+  if (e.scrollWidth > e.clientWidth) e.style.setProperty("--fit", Math.max(0.7, (e.clientWidth / e.scrollWidth) * 0.99));
+}
+// How large the progress is shown, from the room there is for it.
+function sizeSteps() {
+  const w = innerWidth, h = innerHeight, stacked = w < 780 && h >= 690;
+  const side = Math.min(360, Math.max(296, w * 0.38));
+  $("panel").style.setProperty("--s", Math.min(1.8, Math.max(0.82, Math.min((w - (stacked ? 28 : side + 42)) / 520, h / (stacked ? 860 : 640)))));
+}
+// The steps are as wide as each other where there is room. Where their names don't fit, the drawings go first.
+function fitSteps() {
+  const box = $("steps");
+  box.className = "steps";
+  for (const c of ["bare", "small"]) if (box.scrollWidth > box.clientWidth) box.classList.add(c);
+  shrink($("stepWhich"));
+  shrink($("figures"));
+}
+
 function drawRun() {
   const on = run.running;
   show("stopBtn", on);
   $("stopBtn").disabled = run.stopping;
   show("progress", on);
   if (on) {
-    $("batchLine").textContent = counter() ? `${counter()} · ${tally()}` : run.total > 1 ? `${run.total} drives` : "";
-    show("batchLine", $("batchLine").textContent);
+    drawSteps();
     $("bar").classList.toggle("busy", run.progress === null);
     setBar($("bar"), run.progress ?? 0);
-    $("numbers").textContent = run.progress === null ? "" : [
-      Math.floor(run.progress * 100) + "%",
-      run.rate ? run.rate.toFixed(1) + " MB/s" : "",
-      transferSummary(),
-    ].filter(Boolean).join(" · ");
-    $("status").textContent = run.status || "Working…";
     show("wifiTip", run.wifi && get("wifiTip") && transferring());
   }
   drawTaskbar();
@@ -291,7 +368,59 @@ listen("do", (e) => {
   else if (action === "stop") stop();
   else if (action === "update") offerUpdate();
   else if (action === "order-taken") chooseOrder = false;
+  else if (action === "get-map") getMap(e.payload.id);
+  else if (action === "forget-map") { maps.waiting = maps.waiting.filter((id) => id !== e.payload.id); shareMaps(); }
+  else if (action === "stop-map") { maps.waiting = []; invoke("stop_maps"); }
 });
+
+// ---- maps to use without the internet ------------------------------------------
+// Downloaded here, as this window is always there; the Settings window shows how it goes.
+const maps = { now: "", share: null, detail: "", waiting: [], problem: "", done: 0 };
+const shareMaps = () => emit("maps", maps);
+listen("hello", shareMaps);
+// A dot on Settings… says that there are newer maps than the ones here.
+const settingsTip = $("settingsBtn").title;
+function drawMapsOld(n) {
+  $("settingsBtn").classList.toggle("news", n > 0);
+  $("settingsBtn").title = n ? `${n === 1 ? "1 map has" : `${n} maps have`} a newer version: see Maps in Settings` : settingsTip;
+}
+listen("maps-old", (e) => drawMapsOld(e.payload));
+const countOld = async () => { const a = await invoke("map_regions").catch(() => null); if (a) drawMapsOld(a.places.filter((p) => p.old).length); };
+async function checkMaps() {
+  if (!get("autoUpdate")) return;
+  await invoke("map_updates").catch(() => {}); // offline: what was known before still holds
+  countOld();
+}
+async function getMap(id) {
+  maps.problem = "";
+  if (maps.now) {
+    if (maps.now !== id && !maps.waiting.includes(id)) maps.waiting.push(id);
+    return shareMaps();
+  }
+  Object.assign(maps, { now: id, share: null, detail: "" });
+  shareMaps();
+  let at = 0;
+  const lines = new Channel();
+  lines.onmessage = (l) => {
+    let ev;
+    try { ev = JSON.parse(l); } catch { return; }
+    if (ev.type === "routedone") maps.done++;
+    else if (ev.type === "progress") {
+      const { doneBytes: d = 0, totalBytes: t = 0, rateMBps: r = 0 } = ev;
+      maps.share = (ev.percent || 0) / 100;
+      maps.detail = [ev.message, t ? `${byteText(d)} of ${byteText(t)}` : "", r ? r.toFixed(1) + " MB/s" : "", r && t ? etaText((t - d) / (r * 1e6)) : ""].filter(Boolean).join(" · ");
+      if (Date.now() - at < 250) return;
+      at = Date.now();
+    } else return;
+    shareMaps();
+  };
+  const here = await invoke("get_maps", { id, lines }).catch((e) => { const w = String(e); maps.problem = w[0].toUpperCase() + w.slice(1) + "."; return false; });
+  maps.now = "";
+  maps.done++;
+  if (!here) maps.waiting = [];
+  countOld();
+  if (maps.waiting.length) getMap(maps.waiting.shift()); else shareMaps();
+}
 
 // ---- output --------------------------------------------------------------------
 const MAX_LINES = 2000; // each run's full log is saved
@@ -447,6 +576,8 @@ function fixRoles() {
 function fit() {
   const o = $("options"), body = document.body.classList;
   body.remove("compact", "tight");
+  sizeSteps();
+  if (run.running) fitSteps();
   for (const c of ["compact", "tight"]) if (o.scrollHeight > o.clientHeight + 1) body.add(c);
 }
 addEventListener("resize", fit);
@@ -459,7 +590,7 @@ onSetting((k) => {
   else if (k === "tray") setTray();
   else if (k === "autoSync") watchForComma();
   else if (k === "theme") invoke("set_appearance", { theme: get("theme") });
-  else if (k === "autoUpdate") { if (get(k)) checkUpdate(); else if (!updating) { release = null; drawUpdate(); } }
+  else if (k === "autoUpdate") { if (get(k)) { checkUpdate(); checkMaps(); } else if (!updating) { release = null; drawUpdate(); } }
   else if (k === "oneClick") drawUpdate();
   switchLive();
 });
@@ -562,7 +693,7 @@ function afterUpdate() {
   $("updatedClose").onclick = () => { show("updatedBanner", false); fit(); };
   fit();
 }
-setInterval(checkUpdate, 12 * 3600 * 1000); // for an app that is left open
+setInterval(() => { checkUpdate(); checkMaps(); }, 12 * 3600 * 1000); // for an app that is left open
 
 // ---- notifications and battery -------------------------------------------------
 function notify(title, body, urgent = false) {
@@ -665,6 +796,7 @@ checkSpace();
 checkTools();
 afterUpdate();
 checkUpdate();
+checkMaps();
 if (get("tray")) setTray();
 if (get("theme") !== "auto") invoke("set_appearance", { theme: get("theme") });
 watchForComma();

@@ -38,6 +38,7 @@ struct CommaSyncApp: App {
                 .environmentObject(model)
                 .environmentObject(model.runner)
                 .environmentObject(model.folders)
+                .environmentObject(model.maps)
         }
         .defaultSize(width: 960, height: 640)
         .windowResizability(.contentMinSize)
@@ -64,6 +65,7 @@ struct CommaSyncApp: App {
             SettingsView()
                 .environmentObject(model)
                 .environmentObject(model.auto)
+                .environmentObject(model.maps)
         }
         .defaultSize(width: 620, height: 800) // the longest page (Sync) fits without scrolling
         .windowResizability(.contentMinSize)

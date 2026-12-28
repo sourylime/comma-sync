@@ -18,10 +18,12 @@ Everything found is listed, however long that gets, with a count of each kind at
 It can't read pictures: look at every new screenshot yourself before committing it.
 """
 import collections
+import gzip
 import os
 import re
 import subprocess
 import sys
+import zlib
 
 ZERO = "0" * 40
 LOCAL_ONLY = re.compile(r"^refs/heads/(archive/|beta-|.*wip)", re.I)
@@ -88,6 +90,12 @@ class Check:
 
     def data(self, where, d):
         self.seen += 1
+        if d[:2] == b"\x1f\x8b":  # what is packed inside is published too
+            try:
+                self.data(where + " (unpacked)", gzip.decompress(d))
+                self.seen -= 1
+            except (OSError, EOFError, zlib.error):
+                pass
         binary = b"\0" in d[:8000]
         rules = dict(PATTERNS) if binary else {**PATTERNS, **TEXT_ONLY}
         views = [d]

@@ -95,6 +95,7 @@ func pretendTrip(t *testing.T) (dir, stamp string) {
 	}
 	t.Setenv("ROOT", filepath.Dir(dir))
 	t.Setenv("COMMA_SYNC_CACHE_DIR", t.TempDir())
+	noOfflineMaps(t)
 	t.Setenv("MAP_STREETS", "")
 	t.Setenv("MAP_STYLE", "")
 	streetsDown.why = nil

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,8 +19,9 @@ import (
 // <stamp>__map_dark.pdf, next to the .gpx track it is drawn from. Every computer can open a PDF, and as it is drawn with lines rather than dots
 // it stays sharp however far it is zoomed in.
 //
-// The streets come from maptiles.go. Without them (offline, or MAP_STREETS=0) the map is the
-// route alone, and it is drawn again with them when they can be had.
+// The streets come from the maps downloaded in Settings (offlinemaps.go), or else from the internet
+// (maptiles.go). Without them (MAP_STREETS=0, or neither to be had) the map is the route alone, and
+// it is drawn again with them when they can be had.
 
 func mapPath(outdir, stamp string, dark bool) string {
 	if dark {
@@ -39,22 +41,73 @@ func mapStyles() []bool {
 	return []bool{false}
 }
 
-// The note in a map file: how it was drawn, so that it's known when to draw it again.
-const mapNote, mapNoteStreets = "comma-sync-map 1", "comma-sync-map 1 streets"
+// The note in a map file: how it was drawn, so that it's known when to draw it again. Part: some of
+// it lies outside the downloaded maps, and the internet couldn't be reached.
+const mapNote, mapNotePart, mapNoteStreets = "comma-sync-map 1", "comma-sync-map 1 part", "comma-sync-map 1 streets"
 
-// streetsDown is why there were no streets when they were last asked for in this run, and when
-// that was. The drives right after that don't wait for them as well; mendMaps adds them later.
+// streetsDown is why there were no streets from the internet when they were last asked for in this
+// run, and when that was. The drives right after that don't wait for them as well; mendMaps adds
+// them later.
 var streetsDown struct {
 	why   error
 	until time.Time
 }
 
-func streetsWanted() bool {
-	return mapStreets() && (streetsDown.why == nil || time.Now().After(streetsDown.until))
+func onlineStreets() bool { return streetsDown.why == nil || time.Now().After(streetsDown.until) }
+
+func streetsWanted() bool { return mapStreets() && (onlineStreets() || len(offlinePacks()) > 0) }
+
+// mapTiles gets the streets for a map: from the downloaded maps when they have all of it, else from
+// the internet, else what the downloaded ones do have. note says which it came to.
+func mapTiles(ids []tileID) (tiles map[tileID]*mapTile, note string) {
+	if !mapStreets() {
+		return nil, mapNote
+	}
+	here, all := offlineTiles(ids)
+	if all {
+		return here, mapNoteStreets
+	}
+	if onlineStreets() {
+		got, err := fetchTiles(ids)
+		streetsDown.why, streetsDown.until = err, time.Now().Add(2*time.Minute)
+		if err == nil {
+			return got, mapNoteStreets
+		}
+		if len(here) == 0 {
+			logf("      trip map: no streets for it now (%v)", err)
+			if len(offlinePacks()) > 0 {
+				logf("      The drive is outside the maps you downloaded.")
+			} else {
+				tellOfOfflineMaps()
+			}
+		} else {
+			logf("      trip map: part of the drive is outside the maps you downloaded, and has no streets for now (%v)", err)
+		}
+	}
+	if len(here) == 0 {
+		return nil, mapNote
+	}
+	return here, mapNotePart
+}
+
+var tellOfOfflineMaps = sync.OnceFunc(func() {
+	logf("      Settings, Maps can download whole states and countries, to have the streets without the internet.")
+})
+
+// mapsUnderWay is which of how many maps is being made, so that one bar shows them all.
+var mapsUnderWay = struct{ index, total int }{0, 1}
+
+// mapStep moves the bar: share is how much of this drive's map is done.
+func mapStep(share float64, doing string) {
+	w := mapsUnderWay
+	emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "maps", Percent: (float64(w.index) + share) / float64(max(1, w.total)) * 100, Message: doing})
 }
 
 // makeTripMap draws the maps of a drive that has a track, except those that are good already.
-func makeTripMap(outdir, stamp string) error {
+func makeTripMap(outdir, stamp string) error { return drawTripMaps(outdir, stamp, false) }
+
+// drawTripMaps does that. again: also the good ones, but never one with streets as one without.
+func drawTripMaps(outdir, stamp string, again bool) error {
 	gpx := tripPath(outdir, stamp)
 	todo := map[bool]string{} // dark or not: the note in the one there is now
 	styles := mapStyles()
@@ -67,7 +120,7 @@ func makeTripMap(outdir, stamp string) error {
 		if outputFresh(out, []string{gpx}) {
 			note = noteOf(out)
 		}
-		if note != mapNoteStreets && (note != mapNote || streetsWanted()) {
+		if again || note != mapNoteStreets && (note != mapNote && note != mapNotePart || streetsWanted()) {
 			todo[dark] = note
 		}
 	}
@@ -78,21 +131,16 @@ func makeTripMap(outdir, stamp string) error {
 	if len(pts) < 2 {
 		return errors.New("the track has no points in it")
 	}
-	var tiles map[tileID]*mapTile
-	if streetsWanted() {
-		var err error
-		if tiles, err = fetchTiles(newMapView(pts, false).tiles()); err != nil {
-			logf("      trip map: no streets on it for now (%v)", err)
-		}
-		streetsDown.why, streetsDown.until = err, time.Now().Add(2*time.Minute)
-	}
-	kind := mapNote
-	if tiles != nil {
-		kind = mapNoteStreets
-	}
+	mapStep(0.4, "Getting the streets")
+	tiles, kind := mapTiles(newMapView(pts, false).tiles())
+	mapStep(0.8, "Drawing the map")
 	for dark, note := range todo {
-		if note == kind {
-			continue // still the same without streets
+		if mapStreets() && kind != mapNoteStreets && note == mapNoteStreets {
+			logf("      trip map: the one there is stays, as a new one would lack streets")
+			continue
+		}
+		if note == kind && !again {
+			continue // it would be no better than the one there is
 		}
 		out := mapPath(outdir, stamp, dark)
 		part := out + ".part"
@@ -106,11 +154,12 @@ func makeTripMap(outdir, stamp string) error {
 		}
 		logf("      trip map: %s", filepath.Base(out))
 	}
+	mapStep(1, "Drawing the map")
 	return nil
 }
 
-// mendMaps adds the streets to the maps in the footage folder that were made without them,
-// because the map service couldn't be reached then. It comes at the end of a run.
+// mendMaps adds the streets to the maps in the footage folder that were made without them, or
+// without some of them, because they couldn't be had then. It comes at the end of a run.
 func mendMaps() {
 	if !withTrips() || !mapStreets() {
 		return
@@ -123,7 +172,7 @@ func mendMaps() {
 			continue
 		}
 		for _, dark := range mapStyles() {
-			if noteOf(mapPath(outdir, e.Name(), dark)) == mapNote && fileExists(tripPath(outdir, e.Name())) {
+			if n := noteOf(mapPath(outdir, e.Name(), dark)); (n == mapNote || n == mapNotePart) && fileExists(tripPath(outdir, e.Name())) {
 				bare = append(bare, e.Name())
 				break
 			}
@@ -132,17 +181,26 @@ func mendMaps() {
 	if len(bare) == 0 {
 		return
 	}
-	logf("==> Adding the streets to %d trip map(s) made without them", len(bare))
 	streetsDown.why = nil
+	curRoute = ""
+	defer func() { mapsUnderWay.index, mapsUnderWay.total = 0, 1 }()
+	better := 0
 	for i, stamp := range bare {
-		err := makeTripMap(filepath.Join(rootDir(), stamp), stamp)
-		if streetsDown.why != nil {
-			logf("      not now, for %d of them. The next sync tries again, and so does opening one from Index Drives.", len(bare)-i)
-			return
-		}
-		if err != nil {
+		mapsUnderWay.index, mapsUnderWay.total = i, len(bare)
+		emit(ProgressEvent{Type: "drive", Phase: "maps", Index: i + 1, Total: len(bare),
+			Message: fmt.Sprintf("Map %d of %d — adding the streets to the map of %s", i+1, len(bare), stamp)})
+		outdir := filepath.Join(rootDir(), stamp)
+		if err := makeTripMap(outdir, stamp); err != nil {
 			logf("      %s: %v", stamp, err)
+		} else if noteOf(mapPath(outdir, stamp, mapStyles()[0])) == mapNoteStreets {
+			better++
 		}
+		if streetsDown.why != nil && len(offlinePacks()) == 0 {
+			break // the others would fare no better
+		}
+	}
+	if left := len(bare) - better; left > 0 {
+		logf("      %d map(s) still without all their streets. The next sync tries again, and so does opening one from Index Drives.", left)
 	}
 }
 
@@ -182,7 +240,7 @@ func cmdTripMap(stamp string) error {
 	if len(styles) > 1 {
 		made["dark"] = mapPath(outdir, stamp, true)
 	}
-	if err := streetsDown.why; err != nil {
+	if err := streetsDown.why; err != nil && noteOf(made["file"]) == mapNote {
 		made["noStreets"] = err.Error()
 	}
 	out, _ := json.Marshal(made)
@@ -194,6 +252,7 @@ func cmdTripMap(stamp string) error {
 // and down (web Mercator, as the tiles are).
 type mapView struct {
 	dark       bool
+	offline    bool // the streets are from a downloaded map
 	page       pdfPage
 	x, y, w, h float64 // the map's place on the page
 	left, top  float64 // the world position of its top left corner
@@ -337,6 +396,9 @@ var roadStyles = []roadStyle{
 
 func (v *mapView) draw(pts []gpsPoint, tiles map[tileID]*mapTile) *pdfPage {
 	p := &v.page
+	for _, t := range tiles {
+		v.offline = v.offline || t.offline
+	}
 	p.op("1 J 1 j")
 	p.fillColor(v.shade(0xffffff, 0x16181c))
 	p.rect(0, 0, p.w, p.h)
@@ -445,7 +507,10 @@ func (v *mapView) drawText(pts []gpsPoint, streets bool) {
 	p.text(name, fontPlain, 9, x+unit*perKm+6, y, 1, 0, v.shade(0x3a3f4a, 0xc6cad3), 0)
 
 	if streets {
-		const who = "OpenFreeMap © OpenMapTiles  Data from OpenStreetMap"
+		who := "OpenFreeMap © OpenMapTiles  Data from OpenStreetMap"
+		if v.offline {
+			who = "VersaTiles  Data © OpenStreetMap contributors"
+		}
 		w := textWidth(who, fontPlain, 8)
 		x := v.x + v.w - w
 		p.text(who, fontPlain, 8, x, y, 1, 0, v.shade(0x7a7f89, 0x8b909b), 0)

@@ -275,6 +275,7 @@ final class AppModel: ObservableObject {
     let index = DriveIndex()
     let folders = FolderWatch()
     let thumbs = ThumbnailStore()
+    let maps = MapStore()
     private(set) var auto: AutoSync!
 
     @Published var updateVersion: String? = nil
@@ -381,8 +382,9 @@ final class AppModel: ObservableObject {
         checkTools()
         noteFinishedUpdate()
         checkForUpdate()
+        checkMaps()
         // Re-check twice a day, so an app left running still hears about new releases.
-        Timer.scheduledTimer(withTimeInterval: 12 * 3600, repeats: true) { [weak self] _ in self?.checkForUpdate() }
+        Timer.scheduledTimer(withTimeInterval: 12 * 3600, repeats: true) { [weak self] _ in self?.checkForUpdate(); self?.checkMaps() }
         auto.start()
     }
 
@@ -548,7 +550,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // New trip maps for finished drives, from the logs the comma still has of them.
+    // New trip maps for finished drives, from their GPS tracks.
     func redoMaps(_ routes: [String]) {
         guard !routes.isEmpty, !runner.isRunning else { return }
         if let p = startProblem() { alert = AppAlert(title: "Can't start yet", message: p); return }
@@ -848,6 +850,8 @@ final class AppModel: ObservableObject {
 
     // MARK: update check
 
+    private func checkMaps() { if (ud.object(forKey: "autoUpdateCheck") as? Bool) ?? true { maps.check() } }
+
     // asked: someone pressed the button, so it checks whatever the setting is and says what
     // it found.
     func checkForUpdate(asked: Bool = false) {
@@ -958,8 +962,9 @@ final class AppModel: ObservableObject {
 
     // Runs one of the core's short commands. done gets whether it worked, what it printed,
     // and what went wrong.
-    private func runCore(_ args: [String], env extra: [String: String], onEvent: ((CoreEvent) -> Void)? = nil,
-                         done: @escaping (_ ok: Bool, _ out: String, _ error: String) -> Void) {
+    // started gets the process, and a pipe that stops it when it closes, also when the app goes away.
+    func runCore(_ args: [String], env extra: [String: String], started: ((Process, Pipe) -> Void)? = nil, onEvent: ((CoreEvent) -> Void)? = nil,
+                 done: @escaping (_ ok: Bool, _ out: String, _ error: String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: Paths.core)
@@ -970,6 +975,12 @@ final class AppModel: ObservableObject {
             let out = Pipe(), err = Pipe()
             p.standardOutput = out
             p.standardError = err
+            if let started {
+                let hold = Pipe()
+                p.standardInput = hold
+                p.environment?["STOP_ON_STDIN_CLOSE"] = "1"
+                DispatchQueue.main.sync { started(p, hold) }
+            }
             do { try p.run() } catch {
                 DispatchQueue.main.async { done(false, "", error.localizedDescription) }
                 return
@@ -1011,7 +1022,7 @@ final class AppModel: ObservableObject {
             NSWorkspace.shared.open(URL(fileURLWithPath: darkNow ? m.dark ?? m.file : m.file))
             if let why = m.noStreets {
                 self?.alert = AppAlert(title: "This map has no streets yet",
-                                       message: "They couldn't be fetched: \(why). Comma Sync tries again when you next open the map from here, and at the end of the next sync.")
+                                       message: "They couldn't be fetched: \(why). Comma Sync tries again when you next open the map from here, and at the end of the next sync. To have the streets without the internet, download your state or country in Settings ▸ Maps.")
             }
         }
     }

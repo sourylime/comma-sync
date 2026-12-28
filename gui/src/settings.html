@@ -12,6 +12,7 @@
     <button role="tab" id="tab-sync" aria-controls="sync" data-icon="down">Sync</button>
     <button role="tab" id="tab-connection" aria-controls="connection" data-icon="wifi">Connection</button>
     <button role="tab" id="tab-outputs" aria-controls="outputs" data-icon="film">Outputs</button>
+    <button role="tab" id="tab-maps" aria-controls="maps" data-icon="map">Maps</button>
     <button role="tab" id="tab-display" aria-controls="display" data-icon="list">Display</button>
     <button role="tab" id="tab-about" aria-controls="about" data-icon="gear">About</button>
   </nav>
@@ -53,16 +54,6 @@
   </main>
 
   <main role="tabpanel" id="outputs" aria-labelledby="tab-outputs">
-    <h2>Trip maps</h2>
-    <div class="card">
-      <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
-        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). They're made from the comma's small GPS logs, a few MB an hour. Drives already synced get theirs when you re-stitch them while their raw chunks are still here, or rebuild them if they have a .gpx file.</small></div></div>
-      <div class="set"><label class="pick">Map style
-        <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label>
-        <small>Both saves a light and a dark map of each drive. This stays as it is when the app's own appearance changes.</small></div>
-      <div class="set opt"><input type="checkbox" id="mapStreets" aria-label="Show streets on the map" /><div>Show streets on the map
-        <small>The streets come from OpenFreeMap, a free online map. Like any online map, it sees which area it's asked for. Your track and videos stay on this computer. Off: the map shows the route on its own.</small></div></div>
-    </div>
     <h2>Extra videos</h2>
     <div class="card">
       <div class="set"><label class="pick">Video format
@@ -72,6 +63,36 @@
         <select id="nvCard" disabled><option value="">Automatic</option></select></label>
         <small id="nvNote">The combined, 360/180 and vertical videos are made on your NVIDIA card when possible. If you have more than one, choose which. This counts from the next sync.</small></div>
     </div>
+  </main>
+
+  <main role="tabpanel" id="maps" aria-labelledby="tab-maps">
+    <h2>Trip maps</h2>
+    <div class="card">
+      <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
+        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). For drives you already have, use Redo Maps in the drives window.</small></div></div>
+      <div class="set"><label class="pick">Map style
+        <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label></div>
+      <div class="set opt"><input type="checkbox" id="mapStreets" aria-label="Show streets on the map" /><div>Show streets on the map
+        <small>From the maps you download below. Drives outside them get their streets from OpenFreeMap, a free online map, which sees the area it's asked for but not your track.</small></div></div>
+    </div>
+    <h2>Offline maps on this computer</h2>
+    <div class="card">
+      <div class="set hidden" id="mapsNow">
+        <div class="place"><b id="mapsName"></b><b id="mapsShare"></b><button class="btn small" id="mapsStop" title="What has come is kept. Download it again to go on from there.">Stop</button></div>
+        <div class="meter" id="mapsBar"><i></i></div>
+        <small id="mapsDetail"></small><small id="mapsNext"></small>
+      </div>
+      <div class="set hidden" id="mapsProblem"><small class="bad"></small></div>
+      <div class="set row hidden" id="mapsNews"><span class="pname" id="mapsNewsText"></span><small id="mapsNewsSize"></small><button class="btn primary small" id="mapsUpdate">Update All</button></div>
+      <div id="mapsHere"></div>
+      <div class="set"><small id="mapsTotal"></small></div>
+    </div>
+    <h2>Download maps</h2>
+    <div class="card">
+      <div class="set"><input type="text" id="mapsFind" placeholder="Find a state or country" aria-label="Find a state or country" spellcheck="false" autocomplete="off" /></div>
+      <div id="mapsAll"></div>
+    </div>
+    <p><small>Made from OpenStreetMap by VersaTiles, both free. A map stays until you remove it.</small></p>
   </main>
 
   <main role="tabpanel" id="display" aria-labelledby="tab-display">
@@ -102,7 +123,7 @@
     <h2>Updates</h2>
     <div class="card">
       <div class="set opt"><input type="checkbox" id="autoUpdate" aria-label="Automatically check for updates" /><div>Automatically check for updates
-        <small>Tells you when a newer version is on GitHub. It only reads the public list of releases and sends no data.</small></div></div>
+        <small>Tells you when a newer version is on GitHub, and when there are newer maps than the ones you downloaded. It only reads what is public and sends no data.</small></div></div>
       <div class="set opt"><input type="checkbox" id="oneClick" aria-label="Install updates for me" /><div>Install updates for me
         <small id="oneClickWhy">Adds an Update button next to the news of a new version. It asks once, then downloads it from GitHub, checks it, and opens the new version. Nothing is installed without that click. Off: the button opens the GitHub page, and you install it yourself.</small></div></div>
     </div>

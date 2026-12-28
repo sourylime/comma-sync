@@ -1,42 +1,41 @@
-**Comma Sync 2.0.3** makes the trip maps right, makes the videos faster, and needs one tool less.
+**Comma Sync 2.0.4** makes trip maps work without the internet, and shows how far a sync is in a
+size you can read from across the room.
 
-### Trip maps
+### Trip maps without the internet
 
-- **The start and end of a drive are in the right place.** They could be off by several streets.
-- **Streets no longer go missing.** One dropped connection was enough to leave a map blank. Now it
-  tries again, and maps you already have without streets get them at the end of your next sync.
-- **Redo Maps** makes the maps of finished drives again, as long as the drives are still on your
-  comma. Select them under **Index Drives**.
+- **Download the maps you need** under **Settings → Maps**: single US states, whole countries,
+  continents, or the entire world. Most US states are 100 to 300 MB. You can stop a download and
+  go on with it later.
+- **What you downloaded is sorted by continent, country and region**, folded up until you open it.
+- **Comma Sync notices when there are newer maps:** a dot on **Settings…**, and **Update** next to
+  each one, or **Update All**. A green tick says that everything is up to date.
+- After that, **trip maps have their streets with no internet at all**, for example when your
+  computer is on a hotspot with just the comma.
+- **Maps you already have without streets** get them at the end of your next sync, or right away
+  with **Redo Maps**.
 
-### Faster
+### Redo Maps
 
-- **Making a drive's videos takes about half the time.** A 16-minute drive went from 6.4 to 3.4
-  seconds on a recent Mac.
-- **New extra videos no longer download the drive again.** They're made from the videos you
-  already have.
-- **Extra videos come one at a time, the quickest first**, so there's something to watch sooner.
-- **The video format is chosen for you:** H.264 or H.265, whichever your computer makes faster.
-  You can still pick one under **Settings → Outputs**.
+- **It uses the track that's already in your drive's folder**, so it takes a moment and doesn't
+  need the comma. Only tracks from 2.0.2 or older are fetched from the comma once more, to correct
+  their start and end.
+- **It never replaces a map that has streets with one that has none.**
 
-### The app
+### Progress you can see at a glance
 
-- **Drives that are only on your comma have a picture too.**
-- **The list of drives reloads each time you open it.** You can turn that off under
-  **Settings → Display**.
-- **Windows keep their size** on Windows and Linux, also after an update.
-- **zstd is no longer needed** on any system. If you installed it only for Comma Sync, you can
-  remove it.
+- **Every step in a row:** Download, Stitch, Extras and Maps, with a tick on the ones that are done.
+- **A large percentage**, and larger words for the drive, the speed and the time left. All of it
+  grows with the window.
+- **Making the maps shows its progress too.**
 
-### Fixed
+The settings for trip maps moved from **Settings → Outputs** to **Settings → Maps**.
 
-- **Windows: one-click updates.** They didn't work in 2.0 to 2.0.2. **If you're on Windows, download
-  this version yourself once.** From then on the Update button works.
-- **Linux: the AppImage** opens on Debian 13 and other systems that aren't brand new.
-- **Windows:** a video added to a known drive shows up in the list right away.
-
-**Updating?** Install it over the version you have. Your folders and choices are kept. Coming from
-1.3.0 or older? See
+**Updating?** Click **Update** in the app if you turned that on, or install this over the version you
+have. Your folders and choices are kept. **On Windows with 2.0, 2.0.1 or 2.0.2**, download it
+yourself once: the Update button works from 2.0.3 on. Coming from 1.3.0 or older? See
 [everything that's new in 2.0](https://github.com/sourylime/comma-sync/releases/tag/v2.0).
+
+<sub>Offline maps: [VersaTiles](https://versatiles.org), © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.</sub>
 
 ### Which file do I need?
 

@@ -240,6 +240,7 @@ func makeTrip(segs []string, outdir, stamp string) {
 	if !withTrips() {
 		return
 	}
+	mapStep(0, "Reading the GPS logs")
 	makeTrack(segs, outdir, stamp)
 	if fileExists(tripPath(outdir, stamp)) {
 		if err := makeTripMap(outdir, stamp); err != nil {
@@ -277,7 +278,8 @@ func trackFromLogs(logs []string, outdir, stamp string) error {
 	var ms []motion
 	var bad int
 	var why error
-	for _, l := range logs {
+	for i, l := range logs {
+		mapStep(0.4*float64(i)/float64(len(logs)), "Reading the GPS logs")
 		b, err := qlogBytes(l)
 		if err != nil && len(b) == 0 {
 			bad, why = bad+1, err

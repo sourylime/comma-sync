@@ -343,7 +343,7 @@ const reveal = (d) => invoke("reveal_drive", { output: get("out"), chunks: chunk
 async function openMap(d) {
   const noStreets = await invoke("open_trip_map", { output: get("out"), stamp: d.stamp, streets: get("mapStreets"), style: get("mapStyle"), dark: darkNow() })
     .catch((e) => { const why = String(e); say("The trip map couldn't be opened", why[0].toUpperCase() + why.slice(1) + "."); });
-  if (noStreets) say("This map has no streets yet", `They couldn't be fetched: ${noStreets}. Comma Sync tries again when you next open the map from here, and at the end of the next sync.`);
+  if (noStreets) say("This map has no streets yet", `They couldn't be fetched: ${noStreets}. Comma Sync tries again when you next open the map from here, and at the end of the next sync. To have the streets without the internet, download your state or country in Settings, Maps.`);
 }
 function idleStatus(d, done, failed) {
   const out = [];
@@ -441,8 +441,8 @@ function drawFoot() {
   show("allBtn", any);
 }
 
-// Finished drives whose GPS logs the comma still has.
-const canRedoMaps = (list) => list.filter((d) => d.synced && onComma(d));
+// Finished drives with a GPS track here, or logs for one on the comma.
+const canRedoMaps = (list) => list.filter((d) => d.trip || (d.synced && onComma(d)));
 
 // ---- starting work -------------------------------------------------------------
 async function begin(args, routes) {

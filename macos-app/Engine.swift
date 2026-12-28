@@ -137,6 +137,10 @@ final class SyncRunner: ObservableObject {
     @Published var batchTotal = 0
     @Published var progress: Double? = nil
     @Published var statusLine = ""
+    // The same for the large display: the step in a few words, and what else there is to say.
+    @Published var stepTitle = ""
+    @Published var stepDetail = ""
+    @Published var kind = RunStep.Kind.download
     @Published var rateMBps: Double? = nil
     @Published var batchLabel = ""
     @Published var currentRoute: String? = nil
@@ -161,7 +165,7 @@ final class SyncRunner: ObservableObject {
 
     var driveCounter: String {
         guard batchTotal > 0, driveIndex > 0 else { return "" }
-        return (drivePhase == "extras" ? "Extra video " : "Drive ") + "\(driveIndex)/\(batchTotal)"
+        return (drivePhase == "extras" ? "Extra video " : drivePhase == "maps" ? "Map " : "Drive ") + "\(driveIndex)/\(batchTotal)"
     }
     var tallyText: String {
         if drivePhase == "download" { return "\(transferredRoutes.count) transferred" }
@@ -179,8 +183,9 @@ final class SyncRunner: ObservableObject {
     private var erroredRoutes: Set<String> = []
     private var routeCount = 0
     private var pending: [Job] = []
-    private var cancelled = false
+    private(set) var cancelled = false
     private(set) var env: [String: String] = [:]
+    private(set) var runArgs: [String] = []
     // The core's standard input: settings switched during the run go down it, one JSON line
     // each. If the app goes away it closes, and the core stops cleanly.
     private var control: FileHandle?
@@ -206,6 +211,9 @@ final class SyncRunner: ObservableObject {
         pending = [Job(route: nil, args: args)]
         self.env = env.merging(["LIVE_SETTINGS": "1", "STOP_ON_STDIN_CLOSE": "1"]) { $1 }
         liveSent = env
+        runArgs = args
+        stepTitle = ""; stepDetail = ""
+        kind = args.first == "maps" ? .maps : .download
         self.onFinish = onFinish
         cancelled = false
         batchTotal = routes.count
@@ -385,23 +393,39 @@ final class SyncRunner: ObservableObject {
         for ev in events {
             switch ev.type {
             case "progress":
-                if ev.phase == "stitch" {
+                let share = (ev.percent ?? 0) / 100.0
+                let said = ev.message ?? ""
+                stepDetail = ""
+                switch ev.phase {
+                case "stitch":
                     progress = nil; rateMBps = nil
                     statusLine = "Stitching video…"
-                } else if ev.phase == "analyze" {
+                    stepTitle = "Stitching the videos"
+                    if kind != .extras { kind = .stitch }
+                case "analyze":
                     rateMBps = nil
-                    progress = (ev.percent ?? 0) / 100.0
-                    statusLine = (ev.message ?? "Analyzing") + "…"
-                } else if ev.phase == "render" {
+                    progress = share
+                    statusLine = (said.isEmpty ? "Analyzing" : said) + "…"
+                    stepTitle = said.isEmpty ? "Checking the footage" : said.prefix(1).uppercased() + said.dropFirst()
+                    if kind != .extras { kind = .stitch }  // some extra videos need the footage looked at again
+                case "render":
                     rateMBps = nil
-                    progress = (ev.percent ?? 0) / 100.0
-                    statusLine = "Rendering " + (ev.message ?? "video") + "…"
-                } else {
-                    progress = (ev.percent ?? 0) / 100.0
+                    progress = share
+                    statusLine = "Rendering " + (said.isEmpty ? "video" : said) + "…"
+                    (stepTitle, stepDetail) = Self.renderWords(said)
+                    kind = said.hasPrefix("individual videos") || said.hasPrefix("audio") || said.hasSuffix(")") ? .stitch : .extras
+                case "maps":
+                    rateMBps = nil
+                    progress = share
+                    statusLine = "Trip map: " + said.prefix(1).lowercased() + said.dropFirst() + "…"
+                    stepTitle = "Making the trip map"; stepDetail = said; kind = .maps
+                default:
+                    progress = share
                     if let r = ev.rateMBps, r > 0 { rateMBps = r }
-                    let verb = ev.message == "verifying" ? "Verifying" : "Downloading"
-                    if ev.message == "verifying" { rateMBps = nil }
-                    statusLine = verb + (ev.route.map { " · \($0)" } ?? "")
+                    let checking = said == "verifying"
+                    if checking { rateMBps = nil }
+                    stepTitle = checking ? "Checking the download" : "Downloading"; kind = .download
+                    statusLine = (checking ? "Verifying" : "Downloading") + (ev.route.map { " · \($0)" } ?? "")
                     if let t = ev.totalBytes, t > 0 {
                         driveTotalBytes = t
                         driveDoneBytes = ev.doneBytes ?? 0
@@ -433,13 +457,21 @@ final class SyncRunner: ObservableObject {
                 if let t = ev.total, t > 0 { batchTotal = t }
                 if let r = ev.route, !r.isEmpty { currentRoute = r }
                 drivePhase = ev.phase ?? ""
+                stepDetail = ""
+                switch drivePhase {
+                case "download": stepTitle = "Downloading"; kind = .download
+                case "stitch": stepTitle = "Stitching the videos"; kind = .stitch
+                case "extras": stepTitle = "Making the extra videos"; kind = .extras
+                case "maps": stepTitle = "Making the trip map"; kind = .maps
+                default: break
+                }
                 batchLabel = drivePhase == "extras" && !readyRoutes.isEmpty
                     ? driveCounter + " — the individual videos are ready to watch" : driveCounter
                 if let m = ev.message, !m.isEmpty { append("==> " + m) }
             case "link":
                 linkWiFi = ev.phase == "wifi"
             case "log", "done":
-                progress = nil
+                if kind != .maps { progress = nil }  // maps come so quickly that the bar would only flicker
                 if let m = ev.message, !m.isEmpty { append(m) }
             case "error":
                 if let m = ev.message { append("!! " + m) }
@@ -462,6 +494,19 @@ final class SyncRunner: ObservableObject {
         }
     }
 
+    // "road video (1/3)", "individual videos: road 42% · wide 37%" or "combined video", as a
+    // heading and the rest.
+    static func renderWords(_ said: String) -> (String, String) {
+        if let c = said.range(of: ": ") {
+            let what = said[..<c.lowerBound]
+            return ("Making the " + (what == "extras" ? "extra videos" : what), String(said[c.upperBound...]))
+        }
+        if said.hasSuffix(")"), let c = said.range(of: " (", options: .backwards) {
+            return ("Making the " + said[..<c.lowerBound], said[c.upperBound...].dropLast().replacingOccurrences(of: "/", with: " of "))
+        }
+        return ("Making the " + (said.isEmpty ? "video" : said), "")
+    }
+
     // "4.2 of 9.8 GB · about 6 min left" while transferring, or nil.
     var transferSummary: String? {
         guard transferring, let rate = rateMBps, rate > 0 else { return nil }
@@ -476,6 +521,11 @@ final class SyncRunner: ObservableObject {
     private func notifyRunFinished() {
         let done = doneRoutes.count
         let failed = erroredRoutes.subtracting(doneRoutes).count
+        if runArgs.first == "maps" {
+            Notifier.shared.post(title: failed == 0 ? "The maps are done" : "The maps are done, with problems",
+                                 body: "\(done) trip map\(done == 1 ? " is" : "s are") up to date" + (failed > 0 ? ", \(failed) couldn't be — see the log." : "."))
+            return
+        }
         if done == 0 && failed == 0 {
             Notifier.shared.post(title: "Sync finished", body: "There were no new drives to stitch.")
             return

@@ -172,7 +172,7 @@ func fetchTiles(ids []tileID) (map[tileID]*mapTile, error) {
 		}
 		missing = append(missing, i)
 	}
-	var empty atomic.Int32
+	var empty, came atomic.Int32
 	if len(missing) > 0 {
 		ctx, stop := context.WithCancelCause(context.Background())
 		defer stop(nil)
@@ -202,6 +202,7 @@ func fetchTiles(ids []tileID) (map[tileID]*mapTile, error) {
 				if err != nil {
 					stop(err) // the others needn't go on trying
 				}
+				mapStep(0.4+0.4*float64(came.Add(1))/float64(len(missing)), "Getting the streets")
 			})
 		}
 		wg.Wait()
@@ -250,7 +251,10 @@ func trimMapCache(dir string) {
 
 // Tiles are Mapbox Vector Tiles: protocol buffers with, per layer, features that have a
 // shape (in whole units of the tile's extent) and properties. Only what the maps use is read.
-type mapTile struct{ layers map[string][]mapFeature }
+type mapTile struct {
+	layers  map[string][]mapFeature
+	offline bool // from a downloaded map
+}
 
 type mapFeature struct {
 	kind  int            // 1 points, 2 lines, 3 areas

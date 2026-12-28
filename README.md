@@ -41,7 +41,8 @@ anywhere.
   which cameras to see, and a lower quality if your computer is slow.
 - **Watch sooner.** With **Individual videos first**, a switch next to the extra videos, every
   drive's normal videos are made before the slower extra ones.
-- **Trip maps.** A map of each drive that opens in any PDF viewer, light or dark.
+- **Trip maps.** A map of each drive that opens in any PDF viewer, light or dark. Download the
+  states or countries you drive in, and it works without the internet.
 - **Choose your cameras.** Leaving one out makes the download about a third shorter.
 - **Choose the order.** Oldest first, newest first, or drag the drives into any order. Drives the
   comma is about to delete go first.
@@ -164,13 +165,15 @@ in **Standard**.
 
 *An example drive from EPCOT to Epic Universe in Orlando.*
 
-Turn them on under **Settings → Outputs**. Each drive gets a map as a PDF, light, dark or both,
-and a `.gpx` file with the exact track for mapping apps. The streets come from
-[OpenFreeMap](https://openfreemap.org), which sees the area it's asked for but never your track.
-You can turn the streets off too.
+Turn them on under **Settings → Maps**. Each drive gets a map as a PDF, light, dark or both,
+and a `.gpx` file with the exact track for mapping apps.
 
-Maps made by an older version can have the wrong start or end. To make them again, click **Index
-Drives**, select the drives, and click **Redo Maps**. The drives have to be on the comma still.
+To have the streets without the internet, download the states or countries you drive in on the same
+page (most US states are 100 to 300 MB). For drives outside them the streets come from
+[OpenFreeMap](https://openfreemap.org), which sees the area it's asked for but never your track.
+
+To make maps again, click **Index Drives**, select the drives, and click **Redo Maps**. Only maps
+from version 2.0.2 or older need the comma for that, to correct their start and end.
 
 ## Updates
 

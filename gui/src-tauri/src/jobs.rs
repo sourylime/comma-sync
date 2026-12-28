@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,8 @@ pub struct Jobs {
     /// Set from just before a run starts until its last line has been passed on.
     busy: Mutex<bool>,
     scan: Mutex<Option<Child>>,
+    /// The standard input of a download of maps: it stops when that closes, also when the app goes.
+    maps: Mutex<Option<ChildStdin>>,
 }
 
 impl Jobs {
@@ -515,8 +517,12 @@ pub async fn check_update(app: AppHandle) -> Result<serde_json::Value, String> {
 
 /// Run one of the core's short commands. Its lines go to `each`; what went wrong comes back
 /// in the core's own words.
-fn ask_core(cmd: &mut Command, mut each: impl FnMut(String)) -> Result<(), String> {
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+fn ask_core(cmd: &mut Command, each: impl FnMut(String)) -> Result<(), String> {
+    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    hear_out(child, each)
+}
+
+fn hear_out(mut child: Child, mut each: impl FnMut(String)) -> Result<(), String> {
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let errors = std::thread::spawn(move || {
         let mut text = String::new();
@@ -560,6 +566,58 @@ pub async fn open_trip_map(output: String, stamp: String, streets: bool, style: 
         Ok(v["noStreets"].as_str().map(String::from))
     })
     .await?
+}
+
+// ---- maps to use without the internet ------------------------------------------------
+
+/// The states and countries there are maps of, and which of them are here.
+#[tauri::command]
+pub async fn map_regions() -> Result<serde_json::Value, String> {
+    off_main(|| {
+        let mut said = String::new();
+        ask_core(&mut core(&["map-regions"]), |l| said = l)?;
+        serde_json::from_str(&said).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
+/// Ask whether there are newer maps than the ones here; `map_regions` says which from then on.
+#[tauri::command]
+pub async fn map_updates() -> Result<(), String> {
+    off_main(|| ask_core(&mut core(&["map-updates"]), |_| {})).await?
+}
+
+/// Download the maps of a region. The core's progress goes to `lines`. Returns true once they are
+/// here, false when it was stopped.
+#[tauri::command]
+pub async fn get_maps(app: AppHandle, id: String, lines: Channel<String>) -> Result<bool, String> {
+    off_main(move || {
+        let jobs = app.state::<Jobs>();
+        let mut child = core(&["get-maps", &id, "--json"])
+            .env("STOP_ON_STDIN_CLOSE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        *jobs.maps.lock().unwrap() = child.stdin.take();
+        let result = hear_out(child, |l| {
+            let _ = lines.send(l);
+        });
+        let stopped = jobs.maps.lock().unwrap().take().is_none();
+        if stopped { Ok(false) } else { result.map(|()| true) }
+    })
+    .await?
+}
+
+#[tauri::command]
+pub fn stop_maps(jobs: State<Jobs>) {
+    jobs.maps.lock().unwrap().take();
+}
+
+#[tauri::command]
+pub async fn drop_maps(id: String) -> Result<(), String> {
+    off_main(move || ask_core(&mut core(&["drop-maps", &id]), |_| {})).await?
 }
 
 // ---- one-click updates (only when switched on in the settings) ----------------------

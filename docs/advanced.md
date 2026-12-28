@@ -21,7 +21,11 @@ The apps for macOS, Linux and Windows all run the same engine, a single program 
 | `comma-sync batch <route…>` | Process several drives in one run (all transfers, then all stitches) |
 | `comma-sync download <route>` | Download one drive's chunks only, no stitching |
 | `comma-sync restitch <route>` | Re-stitch one drive (re-downloads anything missing) |
-| `comma-sync maps <drive...>` | Make the trip maps of finished drives again, from the GPS logs still on the comma. Downloads nothing else |
+| `comma-sync maps <drive...>` | Make the trip maps of finished drives again, from their `.gpx` tracks. A drive without a good one gets it from the GPS logs still on the comma |
+| `comma-sync map-regions` | The states and countries there are offline maps of, and which are here (JSON) |
+| `comma-sync get-maps <region...>` | Download their maps, from [VersaTiles](https://versatiles.org). `usa` stands for all its states, `world` for everything. A stopped download goes on where it was. `updates` stands for every map here that there is a newer one of |
+| `comma-sync map-updates` | Ask whether there are newer maps than the ones here. `map-regions` then says `"old": true` for those |
+| `comma-sync drop-maps <region...>` | Remove them |
 | `comma-sync tripmap <drive folder>` | Draw a drive's map from its `.gpx` track, and print where it is (JSON) |
 | `comma-sync pictures <folder> <route>=<name>…` | Save a small still of drives that are still on the comma, as `<name>.jpg` |
 | `comma-sync space <folder…>` | Room left on the drives those folders are on (JSON) |
@@ -88,7 +92,8 @@ The apps have their own settings and don't need these.
 | `COUNT_MODE` | `trust` | `trust` = reuse frame counts taken during the download (spot-checked); `ffprobe` = always re-count |
 | `WITH_TRIPS` | `0` | `1` = also download the comma's small GPS logs and save a trip map (`.pdf`) and the exact track (`.gpx`) next to each drive's videos |
 | `MAP_STYLE` | `light` | `light`, `dark` or `both`: a dark map is saved as `__map_dark.pdf` |
-| `MAP_STREETS` | `1` | `0` = draw the route without streets, and don't ask OpenFreeMap for them |
+| `MAP_STREETS` | `1` | `0` = draw the route without streets. `1` = take them from the offline maps, or from OpenFreeMap for a drive outside those |
+| `COMMA_SYNC_MAPS_DIR` | see below | Where the offline maps are kept. Otherwise `~/Library/Application Support/comma-sync/maps` on a Mac, `~/.local/share/comma-sync/maps` on Linux, `%LOCALAPPDATA%\comma-sync\maps` on Windows |
 | `STREAM_CONCAT` | `1` | `0` = join a camera's chunks into a temporary file before muxing, instead of letting ffmpeg read them where they are |
 
 **Transfer & connection**

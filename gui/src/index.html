@@ -118,9 +118,15 @@
         <button class="btn big danger hidden" id="stopBtn" data-icon="stop">Stop</button>
       </div>
       <div class="progress hidden" id="progress">
-        <small id="batchLine"></small>
-        <div class="meter" id="bar"><i></i></div>
-        <div class="numbers"><small id="numbers"></small><small id="status"></small></div>
+        <div class="panel" id="panel">
+          <div class="steps" id="steps"></div>
+          <div class="now">
+            <div class="meta"><b id="stepTitle"></b><div class="fit" id="stepWhich"></div></div>
+            <span id="percent"></span>
+          </div>
+          <div class="meter" id="bar"><i></i></div>
+          <div class="fit figures" id="figures"></div>
+        </div>
         <div class="tip hidden" id="wifiTip" data-icon="bulb">
           <small title="This computer reaches the comma over Wi-Fi, so every byte crosses two wireless hops. Ethernet leaves only the comma's own hop.">Connecting this computer to the router with Ethernet can make transfers faster.</small>
           <button class="link" id="wifiTipOff">Don't show again</button>

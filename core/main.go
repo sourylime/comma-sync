@@ -19,7 +19,12 @@ func usage() {
 
 Usage:
   comma-sync discover               Find the comma, print its IP (JSON)
-  comma-sync maps <route>...         Make the trip maps of finished drives again, from the logs on the comma
+  comma-sync maps <route>...         Make the trip maps of finished drives again, from their GPS tracks
+  comma-sync map-regions             The states and countries there are maps of, and which are here (JSON)
+  comma-sync map-updates             Ask whether there are newer maps than the ones here
+  comma-sync get-maps <region>...    Download their maps, so that trip maps need no internet
+                                     ("updates": all that there is a newer map of)
+  comma-sync drop-maps <region>...   Remove them
   comma-sync gpu [--json]           Report which video encoder will be used, and why (JSON: the NVIDIA cards)
   comma-sync list [--json]          List drives on this computer + still on the comma
   comma-sync sync [--json]          Download new drives and stitch them
@@ -139,7 +144,7 @@ func main() {
 	// The query commands answer with ONE document on stdout, so nothing else may be
 	// written there; events raised while they work go to stderr.
 	switch os.Args[1] {
-	case "list", "discover", "space", "tripmap", "pictures", "update-check":
+	case "list", "discover", "space", "tripmap", "pictures", "update-check", "map-regions", "map-updates":
 		eventsToStderr = true
 	case "sync", "batch", "download", "restitch", "maps":
 		prepareWork()
@@ -232,6 +237,28 @@ func main() {
 			os.Exit(2)
 		}
 		if err := cmdMaps(positional); err != nil {
+			fail(err)
+		}
+
+	case "map-regions":
+		cmdMapRegions()
+
+	case "map-updates":
+		if err := cmdMapUpdates(); err != nil {
+			fail(err)
+		}
+
+	case "get-maps", "drop-maps":
+		if len(positional) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: comma-sync "+os.Args[1]+" <region> [region...]")
+			os.Exit(2)
+		}
+		run := cmdDropMaps
+		if os.Args[1] == "get-maps" {
+			run = cmdGetMaps
+			handleStop()
+		}
+		if err := run(positional); err != nil {
 			fail(err)
 		}
 
