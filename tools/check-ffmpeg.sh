@@ -23,7 +23,7 @@ fi
 for t in ffmpeg ffprobe; do
   [ -x "$D/$t" ] || { miss "$t is missing"; continue; }
   # Only libraries every desktop Linux has.
-  out="$(ldd "$D/$t" | awk '{print $1}' | grep -vE '^(linux-vdso|/lib64/ld-linux|lib(c|m|dl|rt|pthread|stdc\+\+|gcc_s|z)\.so)' || true)"
+  out="$(ldd "$D/$t" | awk '{print $1}' | grep -vE '^(linux-vdso|/lib64/ld-linux|lib(c|m|mvec|dl|rt|pthread|stdc\+\+|gcc_s|z)\.so)' || true)"
   [ -z "$out" ] || miss "$t needs libraries a computer may not have: $out"
 done
 [ $bad = 0 ] || exit 1

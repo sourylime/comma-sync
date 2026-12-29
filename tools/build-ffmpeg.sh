@@ -101,6 +101,7 @@ fi
 ( cd "$B/ffmpeg" && PKG_CONFIG_LIBDIR="$LIB/lib/pkgconfig" "../../src/ffmpeg-$FFMPEG/configure" \
     --prefix=/usr/local --pkg-config=pkg-config --pkg-config-flags=--static "${ff_args[@]+"${ff_args[@]}"}" \
     --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-network --disable-shared --enable-static \
+    --disable-indevs --enable-indev=lavfi --disable-outdevs \
     --enable-gpl --enable-libx264 --enable-libx265 --enable-zlib --enable-ffnvcodec --enable-nvenc --enable-nvdec --enable-cuvid \
   && make -j"$JOBS" "ffmpeg$EXE" "ffprobe$EXE" ) > "$B/ffmpeg.log" 2>&1 ||
   { tail -30 "$B/ffmpeg.log" >&2; [ -f "$B/ffmpeg/ffbuild/config.log" ] && tail -40 "$B/ffmpeg/ffbuild/config.log" >&2; exit 1; }
