@@ -37,6 +37,15 @@ struct DrivesView: View {
                     Spacer()
                 }
             }
+            if index.otherComma && !index.loading {
+                HStack(spacing: 8) {
+                    Label("This isn't the comma you used before, so nothing was copied from it.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                    Button("Use This Comma") { model.refreshDrives(acceptComma: true) }
+                        .help("Only if this is yours, for example a new or second comma. It is remembered, along with the ones used before.")
+                    Spacer()
+                }
+            }
             if let c = index.comma { storageLine(c) }
             if !atRisk.isEmpty && !runner.isRunning {
                 Label("\(atRisk.count) drive\(atRisk.count == 1 ? "" : "s") not synced yet will be deleted by the comma soon to make room — it's nearly full.\(atRiskHint)",
@@ -184,6 +193,7 @@ struct DrivesView: View {
         let why = index.commaWhy
         if let rest = why.range(of: ". Searching for the comma") { return String(why[..<rest.lowerBound]) }  // the address in Settings is wrong
         if why.isEmpty || index.skippedNewNetwork { return "your comma is offline" }
+        if index.otherComma { return "a different comma wasn't used" }
         if why.hasPrefix("no comma found") { return "your comma wasn't found on this network" }
         return why
     }

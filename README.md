@@ -110,6 +110,9 @@ The other file, `id_ed25519` without `.pub`, is the private half. Never share th
 4. Click **Sync New** for everything you don't have yet, or pick drives and click **Download
    Selected**.
 
+Comma Sync remembers which comma is yours. If one it hasn't used before answers, nothing is copied
+from it until you click **Use This Comma** in **Index Drives**. A reinstalled comma is still yours.
+
 With **Download all drives first, then stitch** on in Settings, you can unplug the comma once the
 downloads are complete, and your computer makes the videos on its own. It's on unless you turn it
 off. With it off, each drive's videos are made before the next drive is downloaded, so leave the

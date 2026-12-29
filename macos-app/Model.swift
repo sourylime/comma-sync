@@ -14,6 +14,7 @@ final class DriveIndex: ObservableObject {
     @Published var commaWhy = ""
     // The core left a network alone because the comma has never been found on it.
     var skippedNewNetwork: Bool { commaWhy.contains("hasn't been found on this network before") }
+    var otherComma: Bool { commaWhy.contains("isn't the comma you used before") }
     @Published var checkingComma = false
     @Published var progress: IndexProgress? = nil  // while loading: how far the scan is
     @Published var folderDuration: Double? = nil  // how long the footage folder took, without the search for the comma
@@ -612,7 +613,8 @@ final class AppModel: ObservableObject {
     }
 
     // searchNew also looks on networks the comma has never been found on.
-    func refreshDrives(searchNew: Bool = false) {
+    // acceptComma takes a comma that isn't one used before ("Use This Comma").
+    func refreshDrives(searchNew: Bool = false, acceptComma: Bool = false) {
         // Never refuse. A stuck scan used to leave "indexing" set forever.
         if let p = scanProc, p.isRunning {
             killTree(p.processIdentifier, SIGKILL)
@@ -626,7 +628,7 @@ final class AppModel: ObservableObject {
         index.folderDuration = nil
         let root = outputDir, chunks = chunksDir, comma = commaEnv, scanned = folderPair
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let r = Self.runIndex(core: Paths.core, root: root, chunks: chunks, comma: comma, searchNew: searchNew, onStart: { p in
+            let r = Self.runIndex(core: Paths.core, root: root, chunks: chunks, comma: comma, searchNew: searchNew, acceptComma: acceptComma, onStart: { p in
                 DispatchQueue.main.async { if generation == self?.scanGeneration { self?.scanProc = p } }
             }, onProgress: { p in
                 DispatchQueue.main.async {
@@ -694,7 +696,7 @@ final class AppModel: ObservableObject {
 
     // Runs `list --json --stream` and reports what happened, logging the outcome so a scan
     // that comes back empty can be diagnosed from facts rather than guesswork.
-    private static func runIndex(core: String, root: String, chunks: String, comma: [String: String], searchNew: Bool,
+    private static func runIndex(core: String, root: String, chunks: String, comma: [String: String], searchNew: Bool, acceptComma: Bool,
                                  onStart: (Process) -> Void,
                                  onProgress: @escaping (IndexProgress) -> Void,
                                  onLocal: @escaping ([Drive], Double) -> Void) -> IndexResult {
@@ -707,6 +709,7 @@ final class AppModel: ObservableObject {
         env["ROOT"] = root
         if !chunks.isEmpty { env["CHUNKS_DIR"] = chunks }
         if searchNew { env["SCAN_NEW_NETWORKS"] = "1" }
+        if acceptComma { env["ACCEPT_COMMA"] = "1" }
         env.merge(comma) { $1 }
         p.environment = env
         let out = Pipe(), err = Pipe()

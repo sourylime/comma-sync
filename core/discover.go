@@ -83,6 +83,7 @@ type commaSearch struct {
 	won        bool
 	rejected   int   // hosts with SSH that aren't, or can't be shown to be, the comma
 	keyProblem error // a login that failed for want of a usable key, so the search can say so
+	other      bool  // a comma that isn't one used before answered, and wasn't accepted
 }
 
 // confirm reports whether host is our device, by SSHing in and checking for openpilot, and
@@ -102,6 +103,15 @@ func (s *commaSearch) confirm(host string, scan bool) (bool, error) {
 		c.Close()
 		return false, fmt.Errorf("SSH works but /data/openpilot isn't there")
 	}
+	// ACCEPT_COMMA=1 (the apps' "Use This Comma") is the user saying a new one is theirs.
+	id := identityOf(c)
+	if os.Getenv("ACCEPT_COMMA") != "1" && !loadCommaMemory().knows(id) {
+		c.Close()
+		s.mu.Lock()
+		s.other = true
+		s.mu.Unlock()
+		return false, errOtherComma
+	}
 	s.mu.Lock()
 	first := !s.won
 	s.won = true
@@ -110,9 +120,15 @@ func (s *commaSearch) confirm(host string, scan bool) (bool, error) {
 		c.Close()
 		return false, errAlreadyFound
 	}
-	rememberComma(c)
+	rememberComma(c, id)
 	keepVerified(host, s.port, c) // the next dial to this address reuses this login
 	return true, nil
+}
+
+func (s *commaSearch) sawOtherComma() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.other
 }
 
 var errAlreadyFound = errors.New("the comma was found at another address first")
@@ -223,6 +239,10 @@ func discover() (string, error) {
 		fmt.Fprintf(os.Stderr, "==> %s. Searching for the comma instead\n", wrong)
 	}
 	ip, err := s.search(given, quiet)
+	// Nothing else turned out to be the comma, so say that one is there and why it wasn't used.
+	if err != nil && s.sawOtherComma() {
+		return ip, errOtherComma
+	}
 	if err != nil && wrong != "" {
 		// The apps show what comes before ". Searching".
 		err = fmt.Errorf("%s. Searching for the comma didn't find it either: %w", wrong, err)
