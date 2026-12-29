@@ -476,6 +476,24 @@ pub async fn comma_here(output: String, address: String) -> Result<bool, String>
     .await
 }
 
+/// This computer's SSH key, as {usable, exists, path, publicKey}; with `create`, one is made
+/// first. The core never writes over a key that is there.
+#[tauri::command]
+pub async fn ssh_key(create: bool) -> Result<serde_json::Value, String> {
+    off_main(move || {
+        let mut args = vec!["ssh-key", "--json"];
+        if create {
+            args.push("--create");
+        }
+        let out = core(&args).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(what_went_wrong(&String::from_utf8_lossy(&out.stderr)));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
 /// The NVIDIA cards in this computer, as [{id, name}].
 #[tauri::command]
 pub async fn nvidia_cards() -> Result<serde_json::Value, String> {

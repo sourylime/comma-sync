@@ -19,6 +19,7 @@ func usage() {
 
 Usage:
   comma-sync discover               Find the comma, print its IP (JSON)
+  comma-sync ssh-key [--create] [--json]  This computer's public SSH key; --create makes one if there is none
   comma-sync maps <route>...         Make the trip maps of finished drives again, from their GPS tracks
   comma-sync map-regions             The states and countries there are maps of, and which are here (JSON)
   comma-sync map-updates             Ask whether there are newer maps than the ones here
@@ -111,6 +112,9 @@ func handleStop() {
 	}()
 }
 
+// createKey (--create) lets `ssh-key` make a key when there is none.
+var createKey bool
+
 // streamList (--stream, with --json) makes `list` report in two phases. The plain form
 // still prints a single array, which the Linux/Windows app relies on.
 var streamList bool
@@ -134,6 +138,8 @@ func main() {
 			streamList = true
 		case a == "--skip-synced":
 			skipSynced = true
+		case a == "--create":
+			createKey = true
 		case strings.HasPrefix(a, "-"):
 			// ignore unknown flags for now
 		default:
@@ -144,7 +150,7 @@ func main() {
 	// The query commands answer with ONE document on stdout, so nothing else may be
 	// written there; events raised while they work go to stderr.
 	switch os.Args[1] {
-	case "list", "discover", "space", "tripmap", "pictures", "update-check", "map-regions", "map-updates":
+	case "list", "discover", "space", "tripmap", "pictures", "update-check", "map-regions", "map-updates", "ssh-key":
 		eventsToStderr = true
 	case "sync", "batch", "download", "restitch", "maps":
 		prepareWork()
@@ -164,6 +170,11 @@ func main() {
 		}
 		out, _ := json.Marshal(map[string]string{"ip": host, "transport": transport})
 		fmt.Println(string(out))
+
+	case "ssh-key":
+		if err := cmdSSHKey(createKey); err != nil {
+			fail(err)
+		}
 
 	case "list":
 		if jsonProgress && streamList {

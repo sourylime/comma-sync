@@ -95,11 +95,34 @@ private struct SyncSettings: View {
 }
 
 private struct ConnectionSettings: View {
+    @EnvironmentObject var model: AppModel
     @AppStorage("commaAddress") private var address = ""
     @AppStorage("limitPower") private var limitPower = false
 
+    private var keyState: String {
+        guard let k = model.key else { return "Checking…" }
+        if !k.publicKey.isEmpty { return "Add its public half to your GitHub account, and enter your GitHub username on the comma." }
+        if k.usable { return "Your SSH agent holds a key, so there is nothing to make." }
+        return k.exists ? "\(k.path) couldn't be read." : "There is no key on this Mac yet."
+    }
+
     var body: some View {
         Form {
+            Section {
+                LabeledContent("This Mac's SSH key") {
+                    HStack {
+                        if let k = model.key, !k.exists, !k.usable {
+                            Button("Make a Key") { model.makeKey() }
+                        }
+                        if !(model.key?.publicKey ?? "").isEmpty {
+                            Button("Copy Public Key") { model.copyPublicKey() }
+                        }
+                        Button("Add It on GitHub…") { model.openKeyPage() }
+                    }
+                }
+                Text(keyState).font(.caption).foregroundStyle(.secondary)
+            }
+            .onAppear { model.checkKey() }
             Section {
                 LabeledContent("The comma's address") {
                     TextField("The comma's address", text: $address, prompt: Text("Found automatically").foregroundStyle(.tertiary))

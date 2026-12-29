@@ -181,6 +181,31 @@ struct ContentView: View {
     // MARK: banners
 
     @ViewBuilder private var banners: some View {
+        // The comma only lets in a computer whose key is on the owner's GitHub account.
+        if model.keyMissing || model.keyMade {
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill").font(.title3).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.keyMade ? "Now add the key to GitHub" : "This Mac needs an SSH key to reach your comma")
+                        .font(.callout).bold()
+                    Text(model.keyMade
+                         ? "Copy the key, paste it on GitHub and save. Then on the comma, under Settings → Developer, turn on SSH and enter your GitHub username."
+                         : "The comma only lets in computers whose key is on your GitHub account.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if model.keyMade {
+                    Button("Copy Key") { model.copyPublicKey() }
+                    Button("Open GitHub") { model.openKeyPage() }
+                    Button("Done") { model.keyMade = false }
+                } else {
+                    Button("Make a Key") { model.makeKey() }.buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+        }
         if model.ffmpegMissing {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.title3).foregroundStyle(.red)

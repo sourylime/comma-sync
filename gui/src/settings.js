@@ -1,5 +1,5 @@
 // The Settings window: how syncs run, automatic syncing, extras and display.
-import { $, agoText, bind, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, reopen, say, set, setBar, show } from "./common.js";
+import { $, agoText, bind, copyText, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, reopen, say, set, setBar, show } from "./common.js";
 
 for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "indexOnOpen", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
 
@@ -240,6 +240,23 @@ onSetting((k) => { if (k === "nvCard") drawFaster(); });
   if (!cards.length) $("nvNote").textContent = "No NVIDIA card with a working driver was found, so the processor makes the combined, 360/180 and vertical videos.";
 })();
 
+// ---- this computer's key -------------------------------------------------------
+let publicKey = "";
+async function drawKey(create = false) {
+  const k = await invoke("ssh_key", { create }).catch((e) => ({ why: String(e) }));
+  publicKey = k.publicKey || "";
+  $("sshKeyState").textContent = k.why ? k.why
+    : publicKey ? "Add its public half to your GitHub account, and enter your GitHub username on the comma."
+    : k.usable ? "Your SSH agent holds a key, so there is nothing to make."
+    : k.exists ? `${k.path} couldn't be read.`
+    : "There is no key on this computer yet.";
+  show("sshKeyMake", !k.why && !k.exists && !k.usable);
+  show("sshKeyCopy", !!publicKey);
+}
+$("sshKeyMake").onclick = () => drawKey(true);
+$("sshKeyCopy").onclick = () => copyText(publicKey);
+$("sshKeyPage").onclick = () => invoke("open_key_page");
+
 // ---- about ---------------------------------------------------------------------
 show("taskbarNote", !onWindows);
 $("version").textContent = info.version;
@@ -278,4 +295,5 @@ addEventListener("focus", () => { drawLogin(); drawTools(); });
 draw();
 drawLogin();
 drawTools();
+drawKey();
 emit("hello");

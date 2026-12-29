@@ -600,6 +600,36 @@ $("ffmpegCmd").textContent = install("ffmpeg");
 $("ffmpegThen").textContent = reopen && "." + reopen;
 $("ffmpegCopy").onclick = () => copyText(install("ffmpeg"));
 $("ffmpegCheck").onclick = checkTools;
+// The comma only lets in a computer whose key is on the owner's GitHub account. With no key
+// there is nothing to connect with, so offer to make one, then walk the key over to GitHub.
+let publicKey = "", keyMade = false;
+async function checkKey() {
+  const k = await invoke("ssh_key", { create: false }).catch(() => null);
+  if (k && !keyMade) drawKey(!k.usable && !k.exists);
+}
+function drawKey(missing) {
+  $("keyTitle").textContent = keyMade ? "Now add the key to GitHub" : "This computer needs an SSH key to reach your comma";
+  $("keySub").textContent = keyMade
+    ? "Copy the key, paste it on GitHub and save. Then on the comma, under Settings → Developer, turn on SSH and enter your GitHub username."
+    : "The comma only lets in computers whose key is on your GitHub account.";
+  show("keyMake", !keyMade);
+  for (const id of ["keyCopy", "keyPage", "keyDone"]) show(id, keyMade);
+  show("keyBanner", missing || keyMade);
+  fit();
+}
+$("keyMake").onclick = async () => {
+  const k = await invoke("ssh_key", { create: true }).catch((e) => { log("!! " + e); return null; });
+  if (!k) return checkKey();
+  publicKey = k.publicKey;
+  keyMade = true;
+  drawKey(false);
+};
+$("keyCopy").onclick = () => copyText(publicKey);
+$("keyPage").onclick = () => invoke("open_key_page");
+$("keyDone").onclick = () => { keyMade = false; drawKey(false); };
+addEventListener("focus", checkKey); // one may have been made under Settings meanwhile
+checkKey();
+
 async function checkTools() {
   const t = await invoke("tools");
   show("ffmpegBanner", !t.ffmpeg || !t.ffprobe);

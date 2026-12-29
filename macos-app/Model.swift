@@ -268,6 +268,14 @@ struct AppAlert: Identifiable {
     var onOther: (() -> Void)? = nil
 }
 
+// What `ssh-key --json` answers.
+struct SSHKey: Decodable {
+    let usable: Bool
+    let exists: Bool
+    let path: String
+    let publicKey: String
+}
+
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
@@ -285,6 +293,10 @@ final class AppModel: ObservableObject {
     @Published var updatedTo: String? = nil  // just opened after an update
     @Published var updateWhyNot: String? = nil  // why this copy can't update itself
     @Published var ffmpegMissing = false
+    // This Mac's SSH key, as the core sees it.
+    @Published var keyMissing = false   // there is nothing to log in to the comma with
+    @Published var keyMade = false      // one was just made here, and still has to go to GitHub
+    @Published var key: SSHKey?
     // Shown as an app-wide alert, whichever window is in front.
     var alert: AppAlert? = nil {
         didSet {
@@ -380,6 +392,10 @@ final class AppModel: ObservableObject {
         folders.watch(out: outputDir, chunks: chunksDir)
         if index.drives.isEmpty { index.drives = loadCachedDrives() }
         checkTools()
+        checkKey()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.checkKey()
+        }
         noteFinishedUpdate()
         checkForUpdate()
         checkMaps()
@@ -392,6 +408,35 @@ final class AppModel: ObservableObject {
 
     func checkTools() {
         ffmpegMissing = findTool("ffmpeg") == nil || findTool("ffprobe") == nil
+    }
+
+    // MARK: this Mac's key
+
+    // The comma only lets in a computer whose key is on the owner's GitHub account. The core
+    // says what there is, and makes one when asked; it never writes over a key.
+    func checkKey(create: Bool = false) {
+        runCore(["ssh-key", "--json"] + (create ? ["--create"] : []), env: [:]) { [weak self] ok, out, err in
+            guard let self else { return }
+            guard ok, let k = try? JSONDecoder().decode(SSHKey.self, from: Data(out.utf8)) else {
+                if create { self.alert = AppAlert(title: "No key was made", message: err) }
+                return
+            }
+            self.key = k
+            self.keyMissing = !k.usable && !k.exists
+            if create { self.keyMade = true }
+        }
+    }
+
+    func makeKey() { checkKey(create: true) }
+
+    func copyPublicKey() {
+        guard let line = key?.publicKey, !line.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+    }
+
+    func openKeyPage() {
+        if let u = URL(string: "https://github.com/settings/ssh/new") { NSWorkspace.shared.open(u) }
     }
 
     // MARK: environment for the core

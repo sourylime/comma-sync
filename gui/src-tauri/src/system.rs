@@ -48,6 +48,9 @@ fn trusted_release_url(url: &str) -> Option<String> {
     ours.then(|| u.to_string())
 }
 
+/// The one other page the app opens: where this computer's public key is added.
+const GITHUB_NEW_KEY: &str = "https://github.com/settings/ssh/new";
+
 fn browse(url: &str) {
     // Not `cmd /C start`: that is a shell, which gives characters like & a meaning.
     #[cfg(target_os = "windows")]
@@ -65,6 +68,12 @@ pub fn browse_path(path: &Path) {
     reap(Command::new("explorer").arg(path).spawn());
     #[cfg(not(target_os = "windows"))]
     browse(&path.to_string_lossy());
+}
+
+/// Open GitHub's page for adding an SSH key.
+#[tauri::command]
+pub fn open_key_page() {
+    browse(GITHUB_NEW_KEY);
 }
 
 /// Open the update banner's page in the default browser. Nothing but this project's GitHub

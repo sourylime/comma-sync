@@ -86,21 +86,17 @@ Skip this on a Mac, where it's inside the app, and with the `.deb`, which instal
 The comma only lets in computers it knows. It learns them from a
 [GitHub](https://github.com) account, which is free.
 
-1. **Make a key.** Open Terminal (on Windows: PowerShell), run this, and press Return at every
-   question. Skip it if you already have a key.
-   ```
-   ssh-keygen -t ed25519
-   ```
-2. **Copy the public half of it:**
-   - macOS: `pbcopy < ~/.ssh/id_ed25519.pub`
-   - Windows: `Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub | Set-Clipboard`
-   - Linux: `cat ~/.ssh/id_ed25519.pub`, then select and copy the line it shows
+1. **Make a key.** When this computer has none, Comma Sync says so: click **Make a Key**. An SSH key
+   you already have is used as it is, and never written over.
+2. **Copy the public half of it** with **Copy Key** (later: **Settings → Connection → Copy Public
+   Key**).
 3. **Add it to GitHub:** go to [github.com/settings/keys](https://github.com/settings/keys), click
    **New SSH key**, paste, and save.
 4. **On the comma:** go to **Settings → Developer**, turn on **SSH**, and enter your GitHub
    username.
 
-The other file, `id_ed25519` without `.pub`, is the private half. Never share that one.
+The key is two files in `~/.ssh`. Only the public one, `id_ed25519.pub`, ever leaves this computer:
+never share the other.
 
 ## Sync your drives
 
