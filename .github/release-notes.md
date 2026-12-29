@@ -47,13 +47,12 @@ yourself once: the Update button works from 2.0.3 on. Coming from 1.3.0 or older
 
 - **macOS:** the first time, go to **System Settings → Privacy & Security** and click
   **Open Anyway**.
-- **Windows:** if SmartScreen appears, click **More info → Run anyway**. You also need ffmpeg:
-  `winget install Gyan.FFmpeg`
-- **Linux:** the `.deb` installs ffmpeg for you. On Fedora: `sudo dnf install ffmpeg`
+- **Windows:** if SmartScreen appears, click **More info → Run anyway**.
+- **Linux:** nothing else to install: the `.deb` brings ffmpeg in, the others have it inside.
 
 [Step-by-step instructions](https://github.com/sourylime/comma-sync#install) ·
 [Report a problem](https://github.com/sourylime/comma-sync/issues)
 
-<sub>The `SHA256SUMS` files are for checking a download. `Comma-Sync-macOS-ffmpeg-source.tar` is the
-source code of the ffmpeg inside the macOS app, which its license asks for. You don't need
+<sub>The `SHA256SUMS` files are for checking a download. The `ffmpeg-source.tar` files are the
+source code of the ffmpeg inside the apps, which its license asks for. You don't need
 either to use the app.</sub>

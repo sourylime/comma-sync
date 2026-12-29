@@ -317,7 +317,13 @@ fn main() {
     }
     builder = builder.manage(jobs::Jobs::default()).manage(Ui::default()).manage(sizes::Sizes::default());
     builder
-        .setup(|app| Ok(open_main(app.handle())?))
+        .setup(|app| {
+            // Before any window, and so before anything that runs ffmpeg.
+            if let Ok(dir) = app.path().resource_dir() {
+                system::use_bundled_ffmpeg(&dir.join("ffmpeg"));
+            }
+            Ok(open_main(app.handle())?)
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::Resized(_) = event {
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {

@@ -1,0 +1,37 @@
+name: ffmpeg for Windows and Linux
+
+# The ffmpeg and ffprobe that go inside the Windows installers, the AppImage and the .rpm,
+# built from source (tools/build-ffmpeg.sh). Called by ci.yml and release.yml.
+on:
+  workflow_call:
+
+jobs:
+  build:
+    name: ffmpeg (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux, windows]
+    # The same Linux as the installers, so the AppImage asks for no newer libraries.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Restore it
+        id: built
+        uses: actions/cache@v5
+        with:
+          path: ffmpeg-out
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'macos-app/build-ffmpeg.sh') }}
+      - name: Build it from source
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake nasm pkg-config zlib1g-dev \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+          bash tools/build-ffmpeg.sh ${{ matrix.target }} ffmpeg-out "$RUNNER_TEMP/ffmpeg-build"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: ffmpeg-out/
+          if-no-files-found: error
+          retention-days: 5

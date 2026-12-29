@@ -77,8 +77,13 @@ jobs:
         working-directory: core
         run: go test ./...
 
+  ffmpeg:
+    name: ffmpeg
+    uses: ./.github/workflows/ffmpeg.yml
+
   tauri-gui:
     name: Build Tauri installers (${{ matrix.os }})
+    needs: ffmpeg
     strategy:
       fail-fast: false
       matrix:
@@ -118,10 +123,38 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         working-directory: gui/src-tauri
         run: cargo test
-      - name: Build installers (bundles the core sidecar)
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+          path: ffmpeg-out
+      - name: Put ffmpeg where the installers take it from
+        shell: bash
+        run: |
+          chmod +x ffmpeg-out/ff*
+          mkdir -p gui/src-tauri/ffmpeg
+          cp -R ffmpeg-out/ff* ffmpeg-out/licenses gui/src-tauri/ffmpeg/
+      - name: Test the core with that ffmpeg
+        shell: bash
+        working-directory: core
+        run: |
+          export PATH="$GITHUB_WORKSPACE/gui/src-tauri/ffmpeg:$PATH"
+          command -v ffmpeg ffprobe
+          go test ./...
+      # The .deb asks the system for ffmpeg, so only the others carry it.
+      - name: Build the .deb
+        if: matrix.os == 'ubuntu-24.04'
         uses: tauri-apps/tauri-action@v0
         with:
           projectPath: gui/src-tauri
+          args: --bundles deb
+      - name: Build installers (bundles the core sidecar and ffmpeg)
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: gui/src-tauri
+          args: --config tauri.ffmpeg.conf.json ${{ matrix.os == 'ubuntu-24.04' && '--bundles rpm,appimage' || '' }}
+      - name: Check that ffmpeg is in them and runs
+        shell: bash
+        run: bash tools/check-installers.sh gui/src-tauri/target/release/bundle
       - name: Collect installers
         if: always()
         shell: bash

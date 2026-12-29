@@ -45,5 +45,7 @@ id_rsa*
 core/core
 Comma Sync Beta.app/
 core/core.exe
-# The bundled ffmpeg and its sources (macos-app/build-ffmpeg.sh)
+# The bundled ffmpeg and its sources (macos-app/build-ffmpeg.sh, tools/build-ffmpeg.sh)
 macos-app/tools/
+ffmpeg-out/
+gui/src-tauri/ffmpeg/

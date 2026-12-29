@@ -121,6 +121,36 @@ pub fn tools() -> serde_json::Value {
     serde_json::json!({ "ffmpeg": find_tool("ffmpeg"), "ffprobe": find_tool("ffprobe") })
 }
 
+/// Put the ffmpeg that comes with the app (Windows, AppImage, .rpm) where everything this
+/// app starts looks for it. One the computer already has comes first, since it may use more
+/// of its hardware, unless it can't make these videos (some distributions ship it without
+/// the x264 encoder).
+pub fn use_bundled_ffmpeg(dir: &Path) {
+    let program = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    if !dir.join(program).is_file() {
+        return;
+    }
+    let theirs = find_tool("ffmpeg").is_some() && find_tool("ffprobe").is_some() && has_x264();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(path) = search_path(&path, dir, theirs) {
+        std::env::set_var("PATH", path);
+    }
+}
+
+fn has_x264() -> bool {
+    quiet("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"))
+}
+
+/// The search path with `dir` added: after what is there, or before it.
+fn search_path(path: &OsStr, dir: &Path, after: bool) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    dirs.insert(if after { dirs.len() } else { 0 }, dir.to_path_buf());
+    std::env::join_paths(dirs).ok()
+}
+
 // ---- thumbnails ----------------------------------------------------------------
 
 /// Lets two through at a time: each reads a video, maybe from a network drive.
@@ -470,6 +500,15 @@ mod tests {
             "https://github.com/sourylime/comma-sync/%2e%2e/%2e%2e/someone-else/x",
         ] {
             assert_eq!(trusted_release_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_bundled_ffmpeg_goes_before_or_after() {
+        let there = std::env::join_paths(["a", "b"]).unwrap();
+        for (after, want) in [(true, ["a", "b", "x"]), (false, ["x", "a", "b"])] {
+            let got = search_path(&there, Path::new("x"), after).unwrap();
+            assert_eq!(got, std::env::join_paths(want).unwrap());
         }
     }
 

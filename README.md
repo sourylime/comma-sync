@@ -74,12 +74,9 @@ once whether you trust it.
 - **Linux:** install the package, for example `sudo apt install ./Comma.Sync_*_amd64.deb`. For the
   AppImage, make it executable with `chmod +x` and run it.
 
-**3. On Windows, Fedora or with the AppImage, get ffmpeg**, the free tool that makes the videos.
-Skip this on a Mac, where it's inside the app, and with the `.deb`, which installs it for you.
-
-- **Windows:** `winget install Gyan.FFmpeg`, then close and reopen Comma Sync
-- **Fedora:** `sudo dnf install ffmpeg`
-- **AppImage on Debian or Ubuntu:** `sudo apt install ffmpeg`
+ffmpeg, the free tool that makes the videos, needs no step of its own: it is inside the app on a
+Mac, in the Windows installers, the AppImage and the `.rpm`, and the `.deb` installs it for you. On
+Windows and Linux, an ffmpeg you already have is used instead, if it can make these videos.
 
 ## Connect your comma (once)
 
