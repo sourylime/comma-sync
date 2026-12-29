@@ -44,16 +44,18 @@
   </main>
 
   <main role="tabpanel" id="connection" aria-labelledby="tab-connection">
+    <h2>This computer's SSH key</h2>
     <div class="card">
-      <div class="set">This computer's SSH key
+      <div class="set">
         <small id="sshKeyState"></small>
-        <div>
+        <div class="keys">
           <button class="btn small hidden" id="sshKeyMake">Make a Key</button>
           <button class="btn small hidden" id="sshKeyCopy">Copy Public Key</button>
           <button class="btn small" id="sshKeyPage">Add It on GitHub…</button>
         </div>
       </div>
     </div>
+    <h2>Finding the comma</h2>
     <div class="card">
       <div class="set"><label class="pick">The comma's address
         <input type="text" id="commaAddress" placeholder="Found automatically" spellcheck="false" autocomplete="off" /></label>

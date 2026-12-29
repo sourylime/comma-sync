@@ -345,6 +345,7 @@ body.settings { gap: 0; padding: 0; }
 .set small { display: block; margin-top: 2px; }
 .set small.caution { display: flex; color: var(--orange); }
 .set small.bad { color: var(--red); }
+.set .keys { display: flex; gap: 8px; margin-top: 8px; }
 fieldset.set label { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 legend { padding: 0 0 3px; float: left; width: 100%; }
 legend + * { clear: both; }
