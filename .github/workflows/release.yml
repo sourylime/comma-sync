@@ -227,9 +227,21 @@ jobs:
         run: |
           mkdir dist
           ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" dist/Comma-Sync-macOS.zip
+          # The same app in a disk image, to drag into Applications. The copy keeps the signature
+          # and the stapled ticket. With signing on, the image is signed and notarized too.
+          mkdir "$RUNNER_TEMP/dmg"
+          ditto "Comma Sync.app" "$RUNNER_TEMP/dmg/Comma Sync.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname "Comma Sync" -srcfolder "$RUNNER_TEMP/dmg" -format UDZO -ov dist/Comma-Sync-macOS.dmg
+          if [ -n "${SIGN_IDENTITY:-}" ]; then
+            codesign --force --sign "$SIGN_IDENTITY" --timestamp dist/Comma-Sync-macOS.dmg
+            xcrun notarytool submit dist/Comma-Sync-macOS.dmg --keychain-profile "$NOTARY_PROFILE" \
+              --keychain "$NOTARY_KEYCHAIN" --wait
+            xcrun stapler staple dist/Comma-Sync-macOS.dmg
+          fi
           # ffmpeg, x264 and x265 are GPL: their source goes out with the programs.
           tar -cf dist/Comma-Sync-macOS-ffmpeg-source.tar -C macos-app/tools sources
-          cd dist && shasum -a 256 Comma-Sync-macOS.zip Comma-Sync-macOS-ffmpeg-source.tar > SHA256SUMS-macOS.txt
+          cd dist && shasum -a 256 Comma-Sync-macOS.zip Comma-Sync-macOS.dmg Comma-Sync-macOS-ffmpeg-source.tar > SHA256SUMS-macOS.txt
           cat SHA256SUMS-macOS.txt
       - uses: actions/upload-artifact@v6
         with:
@@ -260,7 +272,7 @@ jobs:
         run: |
           have="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           echo "$have"
-          for want in 'Comma-Sync-macOS\.zip' 'Comma-Sync-macOS-ffmpeg-source\.tar' '.*\.AppImage' '.*\.deb' \
+          for want in 'Comma-Sync-macOS\.zip' 'Comma-Sync-macOS\.dmg' 'Comma-Sync-macOS-ffmpeg-source\.tar' '.*\.AppImage' '.*\.deb' \
                       '.*\.rpm' '.*-setup\.exe' '.*\.msi' SHA256SUMS-Linux.txt SHA256SUMS-Windows.txt SHA256SUMS-macOS.txt; do
             echo "$have" | grep -qx "$want" || { echo "::error::nothing published: $want is missing"; exit 1; }
           done
