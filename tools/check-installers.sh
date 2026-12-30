@@ -31,7 +31,8 @@ run_all() {   # DIR of an unpacked installer
     "$p" -hide_banner -version | head -1
   done
 }
-command -v rpm2cpio >/dev/null || sudo apt-get install -y rpm2cpio >/dev/null
+# bsdtar reads an .rpm as it is.
+command -v bsdtar >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y libarchive-tools >/dev/null; }
 for f in "$B"/appimage/*.AppImage; do
   echo "==> $(basename "$f")"
   chmod +x "$f"; mkdir "$tmp/appimage"; (cd "$tmp/appimage" && "$f" --appimage-extract >/dev/null)
@@ -39,6 +40,6 @@ for f in "$B"/appimage/*.AppImage; do
 done
 for f in "$B"/rpm/*.rpm; do
   echo "==> $(basename "$f")"
-  mkdir "$tmp/rpm"; (cd "$tmp/rpm" && rpm2cpio "$f" | cpio -idm --quiet)
+  mkdir "$tmp/rpm"; bsdtar -xf "$f" -C "$tmp/rpm"
   run_all "$tmp/rpm"
 done
