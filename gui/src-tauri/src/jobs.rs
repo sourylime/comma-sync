@@ -309,6 +309,7 @@ pub fn scan_drives(
     jobs: State<Jobs>,
     opts: Opts,
     search_new: bool,
+    accept_comma: bool,
     when: String,
     lines: Channel<String>,
 ) -> Result<(), String> {
@@ -320,6 +321,10 @@ pub fn scan_drives(
     if search_new {
         // Networks the comma has never been found on are otherwise left alone.
         cmd.env("SCAN_NEW_NETWORKS", "1");
+    }
+    if accept_comma {
+        // "Use This Comma": one that isn't one used before is otherwise not copied from.
+        cmd.env("ACCEPT_COMMA", "1");
     }
     let started = Instant::now();
     let mut child = cmd

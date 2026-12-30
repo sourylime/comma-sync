@@ -141,7 +141,8 @@ func dial(host string, port int, timeout time.Duration) (*ssh.Client, error) {
 // authorized key changed still connects.
 //
 // Host keys are not enforced: the comma's changes on every reinstall, and refusing it
-// would lock you out. It is remembered, and a change is reported (see rememberComma).
+// would lock you out. It is remembered, and discovery asks before using a comma whose host
+// key and device id are both new (see whichcomma.go).
 func dialAs(host string, port int, timeout time.Duration, scan bool) (*ssh.Client, error) {
 	if c := takeVerified(host, port); c != nil {
 		return c, nil
@@ -360,6 +361,8 @@ type commaMemory struct {
 	HostFP   string   `json:"hostFP,omitempty"`
 	DongleID string   `json:"dongleId,omitempty"`
 	Nets     []string `json:"nets,omitempty"`
+	// Other commas used before, for a home with more than one.
+	Earlier []commaIdentity `json:"earlier,omitempty"`
 }
 
 const commaMemoryName = "comma.json"
@@ -375,41 +378,25 @@ func loadCommaMemory() commaMemory {
 }
 
 // rememberComma records what a confirmed comma connection learned, and says so when the
-// comma's host key changed (normal after a reinstall; a different device otherwise).
-func rememberComma(c *ssh.Client) {
+// comma's host key changed (normal after a reinstall).
+func rememberComma(c *ssh.Client, id commaIdentity) {
 	v, ok := connInfos.Load(c)
 	if !ok {
 		return
 	}
 	info := v.(connInfo)
-	dongle := ""
-	if out, err := runCmd(c, "cat /data/params/d/DongleId 2>/dev/null"); err == nil {
-		dongle = strings.TrimSpace(out)
-		if len(dongle) > 64 || strings.ContainsAny(dongle, " \n/") {
-			dongle = ""
-		}
-	}
 	commaMemMu.Lock()
 	defer commaMemMu.Unlock()
 	var m commaMemory
 	readCacheJSON(commaMemoryName, &m)
 	before := m
-	if info.hostFP != "" && m.HostFP != "" && info.hostFP != m.HostFP {
-		if dongle != "" && dongle == m.DongleID {
-			logf("      note: the comma's SSH host key changed since last time (it was reinstalled) — remembering the new one")
-		} else {
-			logf("      note: this isn't the same comma as last time (its host key and device id changed) — remembering this one")
-		}
+	if id.HostFP != "" && m.HostFP != "" && id.HostFP != m.HostFP && id.DongleID != "" && id.DongleID == m.DongleID {
+		logf("      note: the comma's SSH host key changed since last time (it was reinstalled) — remembering the new one")
 	}
 	if info.keyFP != "" {
 		m.KeyFP = info.keyFP
 	}
-	if info.hostFP != "" {
-		m.HostFP = info.hostFP
-	}
-	if dongle != "" {
-		m.DongleID = dongle
-	}
+	m.note(id)
 	if tcp, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 		if ip4 := tcp.IP.To4(); ip4 != nil && ip4.IsPrivate() {
 			n := (&net.IPNet{IP: ip4.Mask(net.CIDRMask(24, 32)), Mask: net.CIDRMask(24, 32)}).String()
@@ -422,7 +409,7 @@ func rememberComma(c *ssh.Client) {
 		}
 	}
 	if m.KeyFP != before.KeyFP || m.HostFP != before.HostFP || m.DongleID != before.DongleID ||
-		!slices.Equal(m.Nets, before.Nets) {
+		!slices.Equal(m.Nets, before.Nets) || !slices.Equal(m.Earlier, before.Earlier) {
 		writeCacheJSON(commaMemoryName, m)
 	}
 }

@@ -53,7 +53,7 @@ function withRemembered(list) {
 }
 
 let scanNo = 0;
-async function scan(searchNew = false) {
+async function scan(searchNew = false, acceptComma = false) {
   const n = ++scanNo; // a newer scan takes over from this one
   Object.assign(ix, { loading: true, checkingComma: false, progress: null, folderSecs: null });
   draw();
@@ -106,7 +106,7 @@ async function scan(searchNew = false) {
     if (!ix.offline) fetchPictures();
   };
   try {
-    await invoke("scan_drives", { opts: opts(), searchNew, when: stampNow(), lines });
+    await invoke("scan_drives", { opts: opts(), searchNew, acceptComma, when: stampNow(), lines });
   } catch (e) {
     if (n === scanNo) { problem = String(e); finish({}); }
   }
@@ -126,11 +126,13 @@ function stepText(p) {
 
 // ---- the top of the window -----------------------------------------------------
 const newNetwork = () => ix.why.includes("hasn't been found on this network before");
+const otherComma = () => ix.why.includes("isn't the comma you used before");
 // Why the comma's own drives aren't here, in a few words. The full reason is the tooltip.
 function commaShort() {
   const wrongAddress = ix.why.indexOf(". Searching for the comma");
   if (wrongAddress > 0) return ix.why.slice(0, wrongAddress); // the one in Settings
   if (!ix.why || newNetwork()) return "your comma is offline";
+  if (otherComma()) return "a different comma wasn't used";
   return ix.why.startsWith("no comma found") ? "your comma wasn't found on this network" : ix.why;
 }
 
@@ -161,6 +163,7 @@ function drawHead() {
   if (bar) { setBar($("headBar"), p.done / p.total); setBar($("midBar"), p.done / p.total); }
   $("refresh").title = ix.loading ? "Start the scan again" : "Look for the comma again and refresh the list";
   show("netNote", newNetwork() && !ix.loading);
+  show("otherNote", otherComma() && !ix.loading);
 
   const c = ix.comma;
   show("storage", c);
@@ -479,6 +482,7 @@ $("allBtn").onclick = () => process(downloadable(), true);
 $("stopBtn").onclick = () => emit("do", { action: "stop" });
 $("refresh").onclick = () => scan();
 $("searchNet").onclick = () => scan(true);
+$("useComma").onclick = () => scan(false, true);
 $("closeBtn").onclick = () => invoke("close_window");
 $("selAll").onchange = (e) => selectAll(e.target.checked);
 bind("syncOrder");
