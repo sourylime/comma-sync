@@ -53,7 +53,7 @@ One front-end (Tauri preferred — tiny native binaries) that calls the core and
 mirrors the macOS app's screens (sync, drives, viewer, settings). Ships Linux `.AppImage`/`.deb` first.
 
 ### Phase 3 — Windows ✅ Shipped
-Package the GUI for Windows (`.msi`/`.exe`) and bundle a known-good `ffmpeg.exe`.
+Package the GUI for Windows (`.msi`/`.exe`) with an `ffmpeg.exe` built from source inside.
 With rsync/ssh handled natively by the Go core, this becomes mostly packaging.
 
 ### Phase 4 — Docs & site

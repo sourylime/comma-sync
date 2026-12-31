@@ -635,6 +635,7 @@ onSetting((k) => {
   else if (k === "theme") invoke("set_appearance", { theme: get("theme") });
   else if (k === "autoUpdate") { if (get(k)) { checkUpdate(); checkMaps(); } else if (!updating) { release = null; drawUpdate(); } }
   else if (k === "oneClick") drawUpdate();
+  else if (k === "keyToAdd") checkKey();
   switchLive();
 });
 
@@ -648,6 +649,42 @@ async function checkTools() {
   show("ffmpegBanner", !t.ffmpeg || !t.ffprobe);
   fit();
 }
+
+// The comma only lets in computers whose key is on its owner's GitHub account. Without one there is nothing
+// to log in with, so this makes one and leads it to GitHub. That goes on after a restart, until it's done
+// or the comma was reached.
+let noKey = false, keyClosed = false;
+async function checkKey() {
+  noKey = (await invoke("ssh_key", { create: false }).catch(() => null))?.state === "none";
+  drawKey();
+}
+function drawKey(copied = false) {
+  const add = get("keyToAdd") && !noKey;
+  $("keyTitle").textContent = add ? "Add this computer's key to GitHub" : "This computer needs a key to reach your comma";
+  $("keySub").textContent = !add ? "The comma only lets in computers whose key is on your GitHub account."
+    : (copied ? "Copied. Now paste" : "Copy it, paste") + " it on GitHub and save. Then on the comma, under Settings → Developer, turn on SSH and enter your GitHub username. If it's there already, remove it and enter it again.";
+  show("keyMake", !add);
+  show("keyClose", !add);
+  for (const id of ["keyCopy", "keyPage", "keyDone"]) show(id, add);
+  show("keyBanner", add || noKey && !keyClosed);
+  fit();
+}
+$("keyMake").onclick = async () => {
+  $("keyMake").disabled = true;
+  try { await invoke("ssh_key", { create: true }); set("keyToAdd", true); } catch (e) { say("No key was made", String(e)); }
+  $("keyMake").disabled = false;
+  checkKey();
+};
+$("keyCopy").onclick = async () => {
+  const k = await invoke("ssh_key", { create: false }).catch((e) => ({ why: String(e) }));
+  if (!k.public) return say("The key can't be read", k.why || "It isn't there any more.");
+  await copyText(k.public);
+  drawKey(true);
+};
+$("keyPage").onclick = () => invoke("open_key_page");
+$("keyDone").onclick = () => { set("keyToAdd", false); drawKey(); };
+$("keyClose").onclick = () => { keyClosed = true; drawKey(); };
+addEventListener("focus", () => { if (noKey) checkKey(); }); // one may have been made elsewhere
 
 // A newer version is only ever pointed out, unless "Install updates for me" is on: then the
 // button puts it in, after asking once.
@@ -876,6 +913,7 @@ drawRun();
 checkFolders();
 checkSpace();
 checkTools();
+checkKey();
 afterUpdate();
 checkUpdate();
 checkMaps();

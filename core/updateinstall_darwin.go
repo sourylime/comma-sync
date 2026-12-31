@@ -18,6 +18,9 @@ func installedAs(app string) (kind, target string, err error) {
 		return "", "", errors.New("the app couldn't be found")
 	}
 	if unwritable(filepath.Dir(app)) {
+		if strings.HasPrefix(app, "/Volumes/") {
+			return "", "", errors.New("the app runs from the disk image it came in: drag Comma Sync into Applications first")
+		}
 		return "", "", errNotWritable(app)
 	}
 	return "mac", app, nil

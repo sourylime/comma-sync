@@ -71,9 +71,14 @@ jobs:
               --title "Comma Sync ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
           echo "publish=yes" >> "$GITHUB_OUTPUT"
 
+  ffmpeg:
+    name: ffmpeg
+    needs: draft
+    uses: ./.github/workflows/ffmpeg.yml
+
   installers:
     name: Build installers (${{ matrix.os }})
-    needs: draft
+    needs: [draft, ffmpeg]
     strategy:
       fail-fast: false
       matrix:
@@ -110,10 +115,30 @@ jobs:
           mkdir -p ../gui/src-tauri/binaries
           go build -trimpath -ldflags "-s -w" \
             -o "../gui/src-tauri/binaries/comma-sync-${triple}${ext}" .
-      - name: Build the installers
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-${{ runner.os }}
+          path: ffmpeg-out
+      - name: Put ffmpeg where the installers take it from
+        shell: bash
+        run: |
+          mkdir -p gui/src-tauri/ffmpeg && cp -R ffmpeg-out/app/. gui/src-tauri/ffmpeg/
+          chmod +x gui/src-tauri/ffmpeg/ff*   # an artifact doesn't keep that
+      # The .deb has the system install ffmpeg, so it goes without.
+      - name: Build the .deb
+        if: runner.os == 'Linux'
         uses: tauri-apps/tauri-action@v0
         with:
           projectPath: gui/src-tauri
+          args: --bundles deb
+      - name: Build the installers with ffmpeg inside
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: gui/src-tauri
+          args: --config tauri.ffmpeg.conf.json --bundles ${{ runner.os == 'Linux' && 'rpm,appimage' || 'nsis,msi' }}
+      - name: Check what's inside them
+        shell: bash
+        run: bash gui/check-installers.sh gui/src-tauri/target/release/bundle
       - name: Collect them, with checksums
         shell: bash
         env:
@@ -129,6 +154,8 @@ jobs:
               n="$(basename "$f")"; n="${n// /.}"   # GitHub names them like this
               cp "$f" "dist/${n/"$LONG"/$SHORT}"
             done
+          # ffmpeg, x264 and x265 are GPL: their source goes out with the programs. It is the same for both.
+          [ "$RUNNER_OS" != Linux ] || tar -cf dist/Comma-Sync-Linux-Windows-ffmpeg-source.tar -C ffmpeg-out sources
           cd dist && sha256sum -- * > "../SHA256SUMS-$RUNNER_OS.txt" && mv "../SHA256SUMS-$RUNNER_OS.txt" .
           cat "SHA256SUMS-$RUNNER_OS.txt"
       - name: Check what's inside the .deb
@@ -226,10 +253,12 @@ jobs:
       - name: Package, with checksums
         run: |
           mkdir dist
+          bash macos-app/build-dmg.sh "Comma Sync.app" dist/Comma-Sync-macOS.dmg
+          # The app updates itself with this one.
           ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" dist/Comma-Sync-macOS.zip
           # ffmpeg, x264 and x265 are GPL: their source goes out with the programs.
           tar -cf dist/Comma-Sync-macOS-ffmpeg-source.tar -C macos-app/tools sources
-          cd dist && shasum -a 256 Comma-Sync-macOS.zip Comma-Sync-macOS-ffmpeg-source.tar > SHA256SUMS-macOS.txt
+          cd dist && shasum -a 256 Comma-Sync-macOS.dmg Comma-Sync-macOS.zip Comma-Sync-macOS-ffmpeg-source.tar > SHA256SUMS-macOS.txt
           cat SHA256SUMS-macOS.txt
       - uses: actions/upload-artifact@v6
         with:
@@ -260,7 +289,8 @@ jobs:
         run: |
           have="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           echo "$have"
-          for want in 'Comma-Sync-macOS\.zip' 'Comma-Sync-macOS-ffmpeg-source\.tar' '.*\.AppImage' '.*\.deb' \
+          for want in 'Comma-Sync-macOS\.dmg' 'Comma-Sync-macOS\.zip' 'Comma-Sync-macOS-ffmpeg-source\.tar' \
+                      'Comma-Sync-Linux-Windows-ffmpeg-source\.tar' '.*\.AppImage' '.*\.deb' \
                       '.*\.rpm' '.*-setup\.exe' '.*\.msi' SHA256SUMS-Linux.txt SHA256SUMS-Windows.txt SHA256SUMS-macOS.txt; do
             echo "$have" | grep -qx "$want" || { echo "::error::nothing published: $want is missing"; exit 1; }
           done

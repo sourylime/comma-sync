@@ -35,6 +35,8 @@ anywhere.
 
 ## What's new in 2.1
 
+- **Set up without the terminal** (new in 2.1.1). The app makes the key your comma needs, and there's
+  nothing else to install.
 - **Watch your drives in the app.** Change cameras while it plays, click the map to jump to that
   moment, and cut out a short clip to share.
 - **Look around in 360° and 180° videos** by dragging the picture, without a headset.
@@ -48,7 +50,7 @@ anywhere.
 ones, trip maps that work without the internet, a choice of cameras and of the order, changes in
 the middle of a sync, and one-click updates.
 
-Updating from an older version? Install 2.1 over it. Your folders and choices are kept.
+Updating from an older version? Install the new one over it. Your folders and choices are kept.
 
 ## Install
 
@@ -57,46 +59,35 @@ Updating from an older version? Install 2.1 over it. Your folders and choices ar
 
 | Your computer | File |
 |---|---|
-| macOS 14 or newer | `Comma-Sync-macOS.zip` |
+| macOS 14 or newer | `Comma-Sync-macOS.dmg` |
 | Windows 10 or 11 | the file ending in `-setup.exe` |
 | Linux | `.deb` (Debian, Ubuntu), `.rpm` (Fedora), or `.AppImage` (any) |
 
 **2. Open it.** The app is free and isn't signed with a paid certificate, so your computer asks
 once whether you trust it.
 
-- **macOS:** unzip it, drag **Comma Sync** to Applications and open it. When macOS stops it, go to
+- **macOS:** open it, drag **Comma Sync** to **Applications** and open it there. When macOS stops it, go to
   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 - **Windows:** run the installer. If SmartScreen appears, click **More info → Run anyway**.
 - **Linux:** install the package, for example `sudo apt install ./Comma.Sync_*_amd64.deb`. For the
   AppImage, make it executable with `chmod +x` and run it.
 
-**3. On Windows, Fedora or with the AppImage, get ffmpeg**, the free tool that makes the videos.
-Skip this on a Mac, where it's inside the app, and with the `.deb`, which installs it for you.
-
-- **Windows:** `winget install Gyan.FFmpeg`, then close and reopen Comma Sync
-- **Fedora:** `sudo dnf install ffmpeg`
-- **AppImage on Debian or Ubuntu:** `sudo apt install ffmpeg`
+There's nothing else to install.
 
 ## Connect your comma (once)
 
 The comma only lets in computers it knows. It learns them from a
 [GitHub](https://github.com) account, which is free.
 
-1. **Make a key.** Open Terminal (on Windows: PowerShell), run this, and press Return at every
-   question. Skip it if you already have a key.
-   ```
-   ssh-keygen -t ed25519
-   ```
-2. **Copy the public half of it:**
-   - macOS: `pbcopy < ~/.ssh/id_ed25519.pub`
-   - Windows: `Get-Content $env:USERPROFILE\.ssh\id_ed25519.pub | Set-Clipboard`
-   - Linux: `cat ~/.ssh/id_ed25519.pub`, then select and copy the line it shows
-3. **Add it to GitHub:** go to [github.com/settings/keys](https://github.com/settings/keys), click
-   **New SSH key**, paste, and save.
-4. **On the comma:** go to **Settings → Developer**, turn on **SSH**, and enter your GitHub
-   username.
+1. **Make a key.** Open Comma Sync. If this computer has no key yet, it says so: click
+   **Make a Key**. A key you already have is used as it is.
+2. **Add it to GitHub.** Click **Copy Key**, then **Open GitHub**, paste it there and save. You find
+   both buttons under **Settings → Connection**, too.
+3. **On the comma:** go to **Settings → Developer**, turn on **SSH**, and enter your GitHub
+   username. If it's there already, remove it and enter it again, as the comma only then looks for
+   new keys.
 
-The other file, `id_ed25519` without `.pub`, is the private half. Never share that one.
+What you copy is the public half. The private one stays on your computer, in the `.ssh` folder.
 
 ## Sync your drives
 

@@ -103,9 +103,32 @@ private struct SyncSettings: View {
 private struct ConnectionSettings: View {
     @AppStorage("commaAddress") private var address = ""
     @AppStorage("limitPower") private var limitPower = false
+    @EnvironmentObject private var model: AppModel
+
+    private var keyText: String {
+        switch model.key?.state {
+        case "ready": return "If the comma doesn't let this Mac in, add the key to your GitHub account. Then enter your GitHub username on the comma again, under Settings → Developer."
+        case "none": return "This Mac has no SSH key yet. The comma needs one to let it in."
+        case nil: return "Checking…"
+        default: return "The key can't be used: \(model.key?.why ?? "")"
+        }
+    }
 
     var body: some View {
         Form {
+            Section {
+                LabeledContent("This Mac's key") {
+                    HStack {
+                        if model.key?.state == "none" { Button("Make a Key") { model.checkKey(create: true) } }
+                        if model.key?.line != nil {
+                            Button(model.keyCopied ? "Copied" : "Copy Key") { model.copyKey() }
+                            Button("Open GitHub") { model.openKeyPage() }
+                        }
+                    }
+                }
+                Text(keyText).font(.caption).foregroundStyle(.secondary)
+            }
+            .onAppear { model.keyCopied = false; model.checkKey() }
             Section {
                 LabeledContent("The comma's address") {
                     TextField("The comma's address", text: $address, prompt: Text("Found automatically").foregroundStyle(.tertiary))

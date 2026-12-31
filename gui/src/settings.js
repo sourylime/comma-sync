@@ -1,5 +1,5 @@
 // The Settings page: how syncs run, automatic syncing, extras and display.
-import { $, agoText, bind, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, openPage, reopen, say, set, setBar, show } from "./common.js";
+import { $, agoText, bind, copyText, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, openPage, reopen, say, set, setBar, show } from "./common.js";
 
 for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "indexOnOpen", "tray", "taskbar", "notifyOn", "wifiTip", "viewerPlays", "autoUpdate", "oneClick", "theme"]) bind(id);
 
@@ -239,12 +239,27 @@ onSetting((k) => { if (k === "nvCard") drawFaster(); });
   if (!cards.length) $("nvNote").textContent = "No NVIDIA card with a working driver was found, so the processor makes the combined, 360/180 and vertical videos.";
 })();
 
+// ---- this computer's key --------------------------------------------------------
+async function drawKey(create = false) {
+  let k = null, why = "";
+  try { k = await invoke("ssh_key", { create }); if (create) set("keyToAdd", true); } catch (e) { why = String(e); }
+  $("keyState").textContent = why || (k.state === "ready" ? "If the comma doesn't let this computer in, add the key to your GitHub account. Then enter your GitHub username on the comma again, under Settings → Developer."
+    : k.state === "none" ? "This computer has no SSH key yet. The comma needs one to let it in." : `The key can't be used: ${k.why}`);
+  show("keyMake", k?.state === "none");
+  for (const id of ["keyCopy", "keyPage"]) show(id, !!k?.public);
+  $("keyCopy").textContent = "Copy Key";
+  $("keyCopy").onclick = async () => { await copyText(k.public); $("keyCopy").textContent = "Copied"; };
+}
+$("keyMake").onclick = () => drawKey(true);
+$("keyPage").onclick = () => invoke("open_key_page");
+onSetting((k) => { if (k === "keyToAdd") drawKey(); }); // made on the Sync page
+
 // ---- about ---------------------------------------------------------------------
 show("taskbarNote", !onWindows);
 $("version").textContent = info.version;
 async function drawTools() {
   const t = await invoke("tools");
-  const at = (name) => t[name] || `not installed — ${install(name)}${reopen && "." + reopen}`;
+  const at = (name) => (t.included ? "included in the app" : t[name]) || `not installed — ${install(name)}${reopen && "." + reopen}`;
   $("ffmpeg").textContent = at("ffmpeg");
 }
 $("logs").onclick = () => invoke("show_logs");
@@ -277,4 +292,5 @@ addEventListener("focus", () => { drawLogin(); drawTools(); });
 draw();
 drawLogin();
 drawTools();
+drawKey();
 emit("hello");

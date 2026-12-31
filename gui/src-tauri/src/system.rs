@@ -1,8 +1,9 @@
 // What the app needs from the computer it runs on.
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Condvar, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Url};
 
@@ -121,6 +122,12 @@ pub fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Open GitHub's page for adding an SSH key.
+#[tauri::command]
+pub fn open_key_page() {
+    browse("https://github.com/settings/ssh/new");
+}
+
 /// A drive's name is also its folder's: anything that could lead elsewhere is refused.
 pub fn is_stamp(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -156,15 +163,79 @@ pub fn show_logs(app: AppHandle) {
 
 // ---- tools ---------------------------------------------------------------------
 
-fn find_tool(name: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|p| p.is_file())
+/// The folder with the ffmpeg that comes with the app: in the Windows installers, the AppImage and the
+/// .rpm. The .deb has the system install one, and a build of one's own has none.
+static INCLUDED: OnceLock<PathBuf> = OnceLock::new();
+static TOOL_PATH: OnceLock<OsString> = OnceLock::new();
+
+/// Called once, before the first window. Which ffmpeg is used is found out meanwhile.
+pub fn start_tools(included: PathBuf) {
+    if find_in(&[included.clone()], "ffmpeg").is_some() && find_in(&[included.clone()], "ffprobe").is_some() {
+        let _ = INCLUDED.set(included);
+    }
+    std::thread::spawn(tool_path);
 }
 
-/// Where ffmpeg and ffprobe are; null for one that isn't installed.
+/// Where the engine looks for programs: as everything does, and in the app. The computer's own ffmpeg comes
+/// first, as it may use more of the hardware, unless it can't make these videos or doesn't answer.
+pub fn tool_path() -> &'static OsStr {
+    TOOL_PATH.get_or_init(|| {
+        let mut dirs = system_dirs();
+        if let Some(included) = INCLUDED.get() {
+            let own = find_in(&dirs, "ffprobe").and(find_in(&dirs, "ffmpeg")).is_some_and(|f| does_it_all(&f));
+            dirs.insert(if own { dirs.len() } else { 0 }, included.clone());
+        }
+        std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    })
+}
+
+/// The folders programs are looked for in, without those inside an AppImage.
+fn system_dirs() -> Vec<PathBuf> {
+    let app = std::env::var_os("APPDIR").map(PathBuf::from).filter(|d| cfg!(target_os = "linux") && d.is_absolute());
+    let all = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&all).filter(|d| app.as_ref().map_or(true, |a| !d.starts_with(a))).collect()
+}
+
+/// Whether an ffmpeg can read the comma's videos and make new ones. Some systems ship one without H.265
+/// and x264. One that doesn't answer in time counts as not there.
+fn does_it_all(ffmpeg: &Path) -> bool {
+    let Ok(mut child) = quiet(ffmpeg).args(["-hide_banner", "-codecs"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return false };
+    let (Some(mut out), (send, answer)) = (child.stdout.take(), mpsc::channel()) else { return false };
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut text);
+        let _ = send.send(text);
+    });
+    let text = answer.recv_timeout(Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    text.is_ok_and(|t| reads_and_makes(&String::from_utf8_lossy(&t)))
+}
+
+/// Reads ffmpeg's list of codecs. A line begins with D for one it can read, and names the encoders at its end.
+fn reads_and_makes(codecs: &str) -> bool {
+    let line = |name: &str| codecs.lines().map(str::trim_start).find(|l| l.split_whitespace().nth(1) == Some(name)).unwrap_or("");
+    line("hevc").starts_with('D') && line("h264").starts_with('D') && line("h264").contains("libx264") && line("aac").starts_with("DE")
+}
+
+fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file())
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    find_in(&std::env::split_paths(tool_path()).collect::<Vec<_>>(), name)
+}
+
+/// Where ffmpeg and ffprobe are; null for one that isn't installed. `included`: it's the app's own.
 #[tauri::command]
-pub fn tools() -> serde_json::Value {
-    serde_json::json!({ "ffmpeg": find_tool("ffmpeg"), "ffprobe": find_tool("ffprobe") })
+pub async fn tools() -> serde_json::Value {
+    let look = || {
+        let ffmpeg = find_tool("ffmpeg");
+        let included = ffmpeg.as_deref().and_then(Path::parent).is_some_and(|d| INCLUDED.get().is_some_and(|i| i == d));
+        serde_json::json!({ "ffmpeg": ffmpeg, "ffprobe": find_tool("ffprobe"), "included": included })
+    };
+    tauri::async_runtime::spawn_blocking(look).await.unwrap_or_default()
 }
 
 // ---- thumbnails ----------------------------------------------------------------
@@ -220,7 +291,7 @@ fn make_thumbnail(folder: &Path, stamp: &str, to: &Path) -> Option<Vec<u8>> {
             continue;
         }
         for at in ["20", "1"] {
-            let made = quiet("ffmpeg")
+            let made = quiet(find_tool("ffmpeg")?)
                 .args(["-y", "-v", "error", "-nostdin", "-ss", at, "-i"])
                 .arg(&video)
                 .args(["-frames:v", "1", "-vf", "scale=192:-2", "-q:v", "4"])
@@ -505,6 +576,37 @@ mod tests {
         for left in ["/usr/bin:/bin", "", "unix:path=/run/bus", "/tmp/.mount_CommaXY/usr", "/home/you/Comma Sync.AppImage"] {
             assert_eq!(outside(own, left), None, "{left}");
         }
+    }
+
+    #[test]
+    fn an_ffmpeg_that_can_do_it_all() {
+        let all = " Codecs:\n D..... = Decoding supported\n -------\n DEAIL. aac                  AAC (Advanced Audio Coding)\n DEV.LS h264                 H.264 / AVC (decoders: h264 h264_cuvid) (encoders: libx264 libx264rgb h264_nvenc)\n DEV.L. hevc                 H.265 / HEVC (encoders: libx265)\n";
+        assert!(reads_and_makes(all));
+        for (less, what) in [
+            (all.replace("libx264 libx264rgb", "libopenh264"), "Fedora's own, without x264"),
+            (all.replace("DEV.L. hevc", " .EV.L. hevc"), "one that can't read H.265"),
+            (all.replace("DEAIL. aac", "D.AIL. aac"), "one that can't make AAC"),
+            (String::new(), "one that says nothing"),
+        ] {
+            assert!(!reads_and_makes(&less), "{what}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_hangs_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("comma-sync-hangs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ffmpeg");
+        std::fs::write(&f, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let began = std::time::Instant::now();
+        assert!(!does_it_all(&f));
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert_eq!(find_in(&[PathBuf::from("/nowhere"), dir.clone()], "ffmpeg"), Some(f.clone()));
+        std::fs::remove_file(&f).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

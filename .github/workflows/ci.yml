@@ -21,11 +21,7 @@ jobs:
         run: python3 tools/privacy_check.py history --generic
       - name: bash syntax check
         run: |
-          bash -n comma-sync.sh
-          bash -n macos-app/build.sh
-          bash -n macos-app/build-ffmpeg.sh
-          bash -n macos-app/check-ffmpeg.sh
-          bash -n tools/install-hooks.sh
+          for f in comma-sync.sh macos-app/*.sh gui/*.sh tools/*.sh; do bash -n "$f"; done
       - name: ShellCheck (fail only on errors)
         uses: ludeeus/action-shellcheck@master
         with:
@@ -48,12 +44,12 @@ jobs:
           test -f "Comma Sync.app/Contents/MacOS/comma-sync"
           test -f "Comma Sync.app/Contents/Resources/icon.icns"
       - name: Package
-        run: ditto -c -k --sequesterRsrc --keepParent "Comma Sync.app" Comma-Sync-macOS.zip
+        run: bash macos-app/build-dmg.sh "Comma Sync.app" Comma-Sync-macOS.dmg
       - name: Upload built app
         uses: actions/upload-artifact@v6
         with:
           name: Comma-Sync-macOS
-          path: Comma-Sync-macOS.zip
+          path: Comma-Sync-macOS.dmg
 
   go-core:
     name: Build Go core
@@ -77,8 +73,15 @@ jobs:
         working-directory: core
         run: go test ./...
 
+  ffmpeg:
+    name: ffmpeg
+    uses: ./.github/workflows/ffmpeg.yml
+    with:
+      try: true
+
   tauri-gui:
     name: Build Tauri installers (${{ matrix.os }})
+    needs: ffmpeg
     strategy:
       fail-fast: false
       matrix:
@@ -118,10 +121,30 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         working-directory: gui/src-tauri
         run: cargo test
-      - name: Build installers (bundles the core sidecar)
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-${{ runner.os }}
+          path: ffmpeg-out
+      # From here on as in release.yml.
+      - name: Put ffmpeg where the installers take it from
+        shell: bash
+        run: |
+          mkdir -p gui/src-tauri/ffmpeg && cp -R ffmpeg-out/app/. gui/src-tauri/ffmpeg/
+          chmod +x gui/src-tauri/ffmpeg/ff*
+      - name: Build the .deb
+        if: runner.os == 'Linux'
         uses: tauri-apps/tauri-action@v0
         with:
           projectPath: gui/src-tauri
+          args: --bundles deb
+      - name: Build the installers with ffmpeg inside
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: gui/src-tauri
+          args: --config tauri.ffmpeg.conf.json --bundles ${{ runner.os == 'Linux' && 'rpm,appimage' || 'nsis,msi' }}
+      - name: Check what's inside them
+        shell: bash
+        run: bash gui/check-installers.sh gui/src-tauri/target/release/bundle
       - name: Collect installers
         if: always()
         shell: bash

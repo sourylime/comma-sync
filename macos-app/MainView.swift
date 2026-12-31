@@ -192,6 +192,30 @@ struct ContentView: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.12)))
         }
+        if model.keyToAdd && model.key?.line != nil || model.key?.state == "none" && !model.keyClosed {
+            let add = model.key?.line != nil
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill").font(.title3).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(add ? "Add this Mac's key to GitHub" : "This Mac needs a key to reach your comma").font(.callout).bold()
+                    Text(!add ? "The comma only lets in computers whose key is on your GitHub account."
+                         : (model.keyCopied ? "Copied. Now paste" : "Copy it, paste") + " it on GitHub and save. Then on the comma, under Settings → Developer, turn on SSH and enter your GitHub username. If it's there already, remove it and enter it again.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if add {
+                    Button("Copy Key") { model.copyKey() }
+                    Button("Open GitHub") { model.openKeyPage() }
+                    Button("Done") { model.keyToAdd = false }
+                } else {
+                    Button("Make a Key") { model.checkKey(create: true) }.buttonStyle(.borderedProminent)
+                    Button { model.keyClosed = true } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+        }
         if let v = model.updatedTo {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)

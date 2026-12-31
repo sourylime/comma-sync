@@ -55,7 +55,8 @@ func codecSpeedKey() string {
 	tool := "no ffmpeg"
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		if fi, err := os.Stat(p); err == nil {
-			tool = fmt.Sprintf("%s %d %d", p, fi.Size(), fi.ModTime().Unix())
+			// An AppImage is somewhere new each time it runs.
+			tool = fmt.Sprintf("%s %d %d", strings.TrimPrefix(p, os.Getenv("APPDIR")), fi.Size(), fi.ModTime().Unix())
 		}
 	}
 	return strings.Join([]string{hwEncodeLabel(), fmt.Sprint(runtime.NumCPU()), tool}, " | ")

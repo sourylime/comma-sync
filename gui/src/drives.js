@@ -97,6 +97,7 @@ async function scan(searchNew = false) {
       offline: !final || !!end.why,  // not "nothing is on the comma": it may all be synced
     });
     ix.answered = !ix.offline;
+    if (ix.answered) set("keyToAdd", false); // it let this computer in
     if (end.localSecs != null) ix.folderSecs = end.localSecs;
     if (comma) ix.comma = comma;
     if (found.length) {

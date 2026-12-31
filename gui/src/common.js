@@ -33,6 +33,7 @@ const DEFAULTS = {
   extrasLast: true,        // every drive's individual videos before any extra one (Sync page)
   commaAddress: "",        // empty = the core finds the comma
   limitSpeed: false,
+  keyToAdd: false,         // an SSH key was made here, and isn't known to be on GitHub yet
   autoSync: false, lastAutoSync: 0,
   nvCard: "",              // which NVIDIA card makes the extra videos, by its id; empty = automatic
   trips: false, mapStreets: true,

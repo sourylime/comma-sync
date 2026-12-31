@@ -1,0 +1,73 @@
+name: ffmpeg for Linux and Windows
+
+# The ffmpeg and ffprobe that go inside the Windows installers, the AppImage and the .rpm, built from source
+# (gui/build-ffmpeg.sh) unless that was done before. release.yml, ci.yml and warm.yml call it.
+on:
+  workflow_call:
+    inputs:
+      try:
+        description: 'Run the engine with them, on both systems'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build it (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [Linux, Windows]
+    runs-on: ubuntu-24.04   # as the installers: programs made on a newer Linux ask for a newer glibc
+    steps:
+      - uses: actions/checkout@v6
+      - id: built
+        uses: actions/cache@v5
+        with:
+          path: ffmpeg-out
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('gui/build-ffmpeg.sh', 'gui/check-ffmpeg.sh', 'macos-app/build-ffmpeg.sh') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake nasm pkg-config zlib1g-dev \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+          bash gui/build-ffmpeg.sh "$(echo '${{ matrix.os }}' | tr '[:upper:]' '[:lower:]')" ffmpeg-out "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg-${{ matrix.os }}
+          path: ffmpeg-out/
+          if-no-files-found: error
+          retention-days: 5
+
+  try:
+    name: Try it (${{ matrix.os }})
+    if: inputs.try
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: core/go.sum
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-${{ runner.os }}
+          path: ffmpeg-out
+      - name: What it needs and what it can do
+        shell: bash
+        run: |
+          chmod +x ffmpeg-out/app/ff*
+          bash gui/check-ffmpeg.sh "$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" ffmpeg-out/app
+      - name: The engine's tests with it
+        shell: bash
+        run: |
+          here="$(cd ffmpeg-out/app && pwd)"; export PATH="$here:$PATH"
+          case "$(command -v ffmpeg)" in "$here"/*) ;; *) echo "::error::another ffmpeg comes first"; exit 1 ;; esac
+          cd core && go test ./...

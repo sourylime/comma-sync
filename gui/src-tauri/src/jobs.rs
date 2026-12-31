@@ -11,7 +11,7 @@ use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::system::{browse_path, is_stamp, logs_dir, quiet, thumbs_dir};
+use crate::system::{browse_path, is_stamp, logs_dir, quiet, thumbs_dir, tool_path};
 
 #[derive(Default)]
 pub struct Jobs {
@@ -99,7 +99,7 @@ fn core_bin() -> PathBuf {
 
 pub fn core(args: &[&str]) -> Command {
     let mut cmd = quiet(core_bin());
-    cmd.args(args).stdin(Stdio::null());
+    cmd.args(args).stdin(Stdio::null()).env("PATH", tool_path());
     cmd
 }
 
@@ -485,6 +485,20 @@ pub async fn comma_here(output: String, address: String) -> Result<bool, String>
         cmd.output().is_ok_and(|o| o.status.success())
     })
     .await
+}
+
+/// This computer's SSH key, as {state, public, why}. With `create`, one is made first; the core never
+/// writes over what is there.
+#[tauri::command]
+pub async fn ssh_key(create: bool) -> Result<serde_json::Value, String> {
+    off_main(move || {
+        let out = core(if create { &["ssh-key", "--json", "--create"] } else { &["ssh-key", "--json"] }).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(what_went_wrong(&String::from_utf8_lossy(&out.stderr)));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+    })
+    .await?
 }
 
 /// The NVIDIA cards in this computer, as [{id, name}].

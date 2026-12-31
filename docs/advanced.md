@@ -32,6 +32,7 @@ The apps for macOS, Linux and Windows all run the same engine, a single program 
 | `comma-sync space <folder…>` | Room left on the drives those folders are on (JSON) |
 | `comma-sync video-format` | Whether this computer makes H.264 or H.265 faster, in seconds for a short test |
 | `comma-sync gpu` | Which graphics card or processor makes the extra videos, and why (`--json`: list the NVIDIA cards) |
+| `comma-sync ssh-key` | This computer's public SSH key, for GitHub. `--create` makes one if there is none, as `ssh-keygen -t ed25519` does, and never writes over what is there |
 | `comma-sync update-check` | Check GitHub for a newer release |
 | `comma-sync version` | Print the core version |
 

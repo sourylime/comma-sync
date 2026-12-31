@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -90,6 +91,9 @@ func keySignersWithFile() ([]ssh.Signer, ssh.Signer, func(), error) {
 		}
 	}
 	if len(signers) == 0 {
+		if errors.Is(fileErr, fs.ErrNotExist) {
+			return nil, nil, done, fmt.Errorf("%w: this computer has none yet. Make one under Settings, Connection (or run comma-sync ssh-key --create)", errNoUsableKey)
+		}
 		if fileErr == nil {
 			fileErr = errors.New("no key found")
 		}

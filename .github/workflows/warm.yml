@@ -1,7 +1,7 @@
 name: Keep the caches warm
 
 # A release compiles little when main has everything it needs ready: the bundled ffmpeg (nine
-# minutes), the Rust libraries (four) and Go's. This makes what is missing and publishes nothing.
+# minutes on a Mac, about as long for Linux and Windows), the Rust libraries (four) and Go's. This makes what is missing and publishes nothing.
 # GitHub drops a cache nobody used for a week, hence the schedule.
 on:
   workflow_dispatch:
@@ -35,6 +35,10 @@ jobs:
         run: |
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /dev/null .
           GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /dev/null .
+
+  other-ffmpeg:
+    name: The ffmpeg for Linux and Windows
+    uses: ./.github/workflows/ffmpeg.yml
 
   libraries:
     name: The app's libraries (${{ matrix.os }})

@@ -47,3 +47,6 @@ Comma Sync Beta.app/
 core/core.exe
 # The bundled ffmpeg and its sources (macos-app/build-ffmpeg.sh)
 macos-app/tools/
+# The same for Linux and Windows (gui/build-ffmpeg.sh)
+gui/src-tauri/ffmpeg/
+ffmpeg-out/

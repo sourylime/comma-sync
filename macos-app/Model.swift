@@ -289,6 +289,14 @@ struct AppAlert: Identifiable {
     var onOther: (() -> Void)? = nil
 }
 
+// What `ssh-key --json` answers.
+struct SSHKey: Decodable {
+    let state: String  // ready, none, problem
+    let line: String?  // the public half, as GitHub takes it
+    let why: String?
+    enum CodingKeys: String, CodingKey { case state, line = "public", why }
+}
+
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
@@ -308,6 +316,13 @@ final class AppModel: ObservableObject {
     @Published var updatedTo: String? = nil  // just opened after an update
     @Published var updateWhyNot: String? = nil  // why this copy can't update itself
     @Published var ffmpegMissing = false
+    @Published var key: SSHKey? = nil
+    @Published var keyClosed = false  // the notice that there is none
+    @Published var keyCopied = false
+    // One was made here, and isn't known to be on GitHub yet.
+    @Published var keyToAdd = UserDefaults.standard.bool(forKey: "keyToAdd") {
+        didSet { ud.set(keyToAdd, forKey: "keyToAdd"); keyCopied = false }
+    }
     // Shown as an app-wide alert, whichever window is in front.
     var alert: AppAlert? = nil {
         didSet {
@@ -409,6 +424,11 @@ final class AppModel: ObservableObject {
         folders.watch(out: outputDir, chunks: chunksDir)
         if index.drives.isEmpty { index.drives = loadCachedDrives() }
         checkTools()
+        checkKey()
+        // One may have been made in Terminal meanwhile.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            if let k = self?.key, k.state != "ready" { self?.checkKey() }
+        }
         noteFinishedUpdate()
         checkForUpdate()
         checkMaps()
@@ -425,6 +445,32 @@ final class AppModel: ObservableObject {
 
     func checkTools() {
         ffmpegMissing = findTool("ffmpeg") == nil || findTool("ffprobe") == nil
+    }
+
+    // MARK: this Mac's key
+
+    // The comma only lets in computers whose key is on its owner's GitHub account. The core says what there
+    // is, and makes one when asked. It never writes over what is there.
+    func checkKey(create: Bool = false) {
+        runCore(["ssh-key", "--json"] + (create ? ["--create"] : []), env: [:]) { [weak self] ok, out, err in
+            guard let self else { return }
+            if ok, let k = try? JSONDecoder().decode(SSHKey.self, from: Data(out.utf8)) {
+                self.key = k
+                if create { self.keyToAdd = true }
+            } else if create {
+                self.alert = AppAlert(title: "No key was made", message: err)
+            }
+        }
+    }
+
+    func copyKey() {
+        guard let line = key?.line else { return }
+        NSPasteboard.general.clearContents()
+        keyCopied = NSPasteboard.general.setString(line, forType: .string)
+    }
+
+    func openKeyPage() {
+        if let u = URL(string: "https://github.com/settings/ssh/new") { NSWorkspace.shared.open(u) }
     }
 
     // MARK: environment for the core
@@ -714,6 +760,7 @@ final class AppModel: ObservableObject {
                 if let c = r.comma { self.index.comma = c }
                 self.index.offline = !r.reached
                 self.index.commaAnswered = r.reached
+                if r.reached, self.keyToAdd { self.keyToAdd = false }  // it let this Mac in
                 guard !r.drives.isEmpty else { return }
                 self.index.diag = ""
                 var merged = r.drives

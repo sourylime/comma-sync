@@ -21,7 +21,7 @@ gui/
     src/jobs.rs        running the core: syncs, scans, logs, the update check
     src/viewer.rs      the core's viewer, and opening, showing and saving its files
     src/sizes.rs       the window comes back at the size it was left at
-    src/system.rs      folders, notifications, battery, thumbnails, opening at login
+    src/system.rs      which ffmpeg is used, folders, notifications, battery, thumbnails, opening at login
 ```
 
 There is one window. Sync, Drives and Settings are pages in frames of it, which stay as they were
@@ -50,6 +50,11 @@ cargo test
 cargo tauri dev          # run it
 cargo tauri build        # or make the installers
 ```
+
+The installers for Windows, the AppImage and the `.rpm` have ffmpeg inside. `build-ffmpeg.sh` makes it
+from source, with only what the app uses, and `tauri.ffmpeg.conf.json` packs it. Put `app/` of what it
+makes at `src-tauri/ffmpeg/` and add `--config tauri.ffmpeg.conf.json`. The computer's own ffmpeg is used
+first, if it can read H.265 and has x264.
 
 `build-linux-deb.sh` builds the Linux `.deb` in a container instead. With `BETA=1` it is a
 separate "Comma Sync Beta" that keeps its own settings, next to the installed app.

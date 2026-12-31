@@ -36,6 +36,7 @@ Usage:
   comma-sync pictures <folder> <route>=<name>  Save a small still of a drive that is still on the comma
   comma-sync tripmap <drive folder> Draw a drive's map from its GPS track, print where it is (JSON)
   comma-sync viewer                 Show drives: videos and map, at an address on this computer only
+  comma-sync ssh-key [--create]     This computer's public SSH key, for GitHub; --create makes one if there is none
   comma-sync update-check [--json]  Check GitHub for a newer release
   comma-sync version
 
@@ -162,7 +163,7 @@ func main() {
 	// The query commands answer with ONE document on stdout, so nothing else may be
 	// written there; events raised while they work go to stderr.
 	switch os.Args[1] {
-	case "list", "discover", "space", "tripmap", "pictures", "update-check", "map-regions", "map-updates":
+	case "list", "discover", "space", "tripmap", "pictures", "update-check", "map-regions", "map-updates", "ssh-key":
 		eventsToStderr = true
 	case "sync", "batch", "download", "restitch", "maps":
 		prepareWork()
@@ -328,6 +329,11 @@ func main() {
 
 	case "video-format":
 		cmdVideoFormat()
+
+	case "ssh-key":
+		if err := cmdSSHKey(os.Args[2:]); err != nil {
+			fail(err)
+		}
 
 	case "update-check":
 		cmdUpdateCheck(os.Args[2:])

@@ -44,6 +44,14 @@
   </main>
 
   <main role="tabpanel" id="connection" aria-labelledby="tab-connection">
+    <h2>This computer's key</h2>
+    <div class="card">
+      <div class="set">
+        <small id="keyState"></small>
+        <div class="keys"><button class="btn small hidden" id="keyMake">Make a Key</button><button class="btn small hidden" id="keyCopy">Copy Key</button><button class="btn small hidden" id="keyPage">Open GitHub</button></div>
+      </div>
+    </div>
+    <h2>Connection</h2>
     <div class="card">
       <div class="set"><label class="pick">The comma's address
         <input type="text" id="commaAddress" placeholder="Found automatically" spellcheck="false" autocomplete="off" /></label>

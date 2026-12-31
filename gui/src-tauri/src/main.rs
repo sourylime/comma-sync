@@ -294,7 +294,10 @@ fn main() {
     }
     builder = builder.manage(jobs::Jobs::default()).manage(Ui::default()).manage(sizes::Sizes::default()).manage(viewer::Viewer::default());
     builder
-        .setup(|app| Ok(open_main(app.handle())?))
+        .setup(|app| {
+            system::start_tools(app.path().resource_dir().unwrap_or_default().join("ffmpeg"));
+            Ok(open_main(app.handle())?)
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::Resized(_) = event {
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
@@ -330,6 +333,7 @@ fn main() {
             jobs::scan_drives,
             jobs::comma_pictures,
             jobs::comma_here,
+            jobs::ssh_key,
             jobs::nvidia_cards,
             jobs::video_format,
             jobs::check_update,
@@ -343,6 +347,7 @@ fn main() {
             jobs::update_support,
             jobs::install_update,
             system::open_url,
+            system::open_key_page,
             system::reveal_drive,
             system::open_footage,
             system::show_logs,
