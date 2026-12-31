@@ -65,8 +65,8 @@ platform's artifact to each GitHub Release.
 - **Signed + notarized macOS app** so it opens with no Gatekeeper warning — *pending
   a decision on an Apple Developer account* (signing embeds the developer's name or
   org into the app; weigh this against the project's anonymity before enabling).
-- **Built-in update check** ✅ — on launch the app checks GitHub Releases for a newer
-  version and says so. **On by default**, with a setting to turn it off, so
+- **Built-in update check** ✅ — on launch, and every 2 hours while it's open, the app checks
+  GitHub Releases for a newer version and says so. **On by default**, with a setting to turn it off, so
   casual users don't get stuck on an old build. Only fetches the public Releases feed;
   no telemetry, no personal data sent.
 - **One-click updates** ✅ — opt-in: the engine downloads the release for your system, checks
