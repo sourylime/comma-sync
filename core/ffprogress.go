@@ -85,6 +85,7 @@ func runFFmpegProgressIn(ctx context.Context, args []string, feed func(io.Writer
 		emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "render", Percent: pct, Message: label})
 	}
 	full := append([]string{"-progress", "pipe:1", "-nostats"}, args...)
+	orEnd()
 	cmd := exec.CommandContext(ctx, "ffmpeg", full...)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -163,6 +164,7 @@ func runFFmpegProgressIn(ctx context.Context, args []string, feed func(io.Writer
 	io.Copy(io.Discard, pipe)
 	errDone.Wait() // both pipes must be fully read before Wait closes them
 	werr := cmd.Wait()
+	orEnd()
 	if fe := <-feedErr; fe != nil && !errors.Is(fe, syscall.EPIPE) && !errors.Is(fe, os.ErrClosed) {
 		return fmt.Errorf("feeding ffmpeg: %w", fe)
 	}

@@ -98,6 +98,35 @@ type stitchedFolder struct {
 	folderMemo
 	Cams  []string `json:"cams"` // labels of the per-camera videos in it; their facts are in Files
 	Track bool     `json:"track,omitempty"`
+	// The extra videos in it. Form says that they were looked for: a memo from before that has to be
+	// made again, which only takes listing the folder.
+	Extras []string `json:"extras,omitempty"`
+	Form   int      `json:"form,omitempty"`
+}
+
+const folderForm = 1
+
+// extraKind is which extra video a file in a drive's folder is, or nothing. One in another arrangement
+// is the same kind: "combined (2)".
+func extraKind(stamp, name string) string {
+	kind, ok := strings.CutPrefix(name, stamp+"__")
+	kind, mp4 := strings.CutSuffix(kind, ".mp4")
+	if !ok || !mp4 {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(kind, "vertical"):
+		return "vertical"
+	case strings.HasPrefix(kind, "combined"):
+		return "combined"
+	}
+	kind, _, _ = strings.Cut(kind, " (")
+	for _, v := range vrViews {
+		if v.label == kind {
+			return kind
+		}
+	}
+	return ""
 }
 
 // probeMP4 learns everything indexing needs about a video: whether it is playable (a
@@ -175,6 +204,7 @@ func listStitched() []Drive {
 		stamp, dir string
 		videos     [3]video // one per knownCamLabels entry
 		track      bool     // has a trip map
+		extras     []string
 	}
 	var cands []cand
 	var memos []folderMemo
@@ -185,6 +215,9 @@ func listStitched() []Drive {
 		}
 		c := cand{stamp: name, dir: filepath.Join(absRoot, name)}
 		memo := cache.Folders[c.dir]
+		if memo.Form != folderForm {
+			memo = stitchedFolder{}
+		}
 		for _, lbl := range memo.Cams {
 			// Without the facts about its videos, knowing the folder is the same is no use.
 			p := filepath.Join(c.dir, name+"__"+lbl+".mp4")
@@ -213,7 +246,7 @@ func listStitched() []Drive {
 			continue
 		}
 		memo := cache.Folders[c.dir]
-		c.track = memo.Track
+		c.track, c.extras = memo.Track, memo.Extras
 		for k, lbl := range knownCamLabels {
 			if slices.Contains(memo.Cams, lbl) {
 				p := filepath.Join(c.dir, c.stamp+"__"+lbl+".mp4")
@@ -235,9 +268,13 @@ func listStitched() []Drive {
 		names := map[string]bool{}
 		for _, f := range files {
 			names[f.Name()] = true
+			if k := extraKind(c.stamp, f.Name()); k != "" && !slices.Contains(c.extras, k) {
+				c.extras = append(c.extras, k)
+			}
 		}
+		slices.Sort(c.extras)
 		c.track = names[filepath.Base(tripPath(c.dir, c.stamp))]
-		memo := stitchedFolder{folderMemo: folderMemo{MTime: mtimes[i], Checked: time.Now().Unix()}, Track: c.track}
+		memo := stitchedFolder{folderMemo: folderMemo{MTime: mtimes[i], Checked: time.Now().Unix()}, Track: c.track, Extras: c.extras, Form: folderForm}
 		quiet := settled(mtimes[i])
 		for k, lbl := range knownCamLabels {
 			name := c.stamp + "__" + lbl + ".mp4"
@@ -354,7 +391,7 @@ func listStitched() []Drive {
 		drives = append(drives, Drive{
 			Route: c.stamp, Stamp: c.stamp, Cameras: cams, HasAudio: &audio,
 			SizeKB: sizeKB, Segments: int(f.Dur/60 + 0.5), Location: "stitched",
-			Trip: trips[c.stamp],
+			Trip: trips[c.stamp], Extras: c.extras,
 		})
 	}
 

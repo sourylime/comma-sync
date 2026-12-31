@@ -31,6 +31,7 @@ for anyone who still wants it.
 | **CI** (GitHub Actions: core + macOS + Tauri, all platforms) | ✅ Done |
 | **SHA-256 checksums + built-in update check** | ✅ Done |
 | **One-click updates** (opt-in, all platforms) | ✅ Done |
+| **Viewer**: watch drives in the app, with the map (all platforms) | ✅ Done |
 | Legacy `comma-sync.sh` CLI (macOS/Linux) | ✅ Done (retired) |
 | Signed + notarized macOS app | 🔜 Built into the release workflow; needs an Apple Developer certificate (see `release.yml`) |
 | **GitHub Pages** site | 🔜 Planned |
@@ -49,8 +50,7 @@ Re-implement the script's logic as a single cross-compiled binary:
 
 ### Phase 2 — Cross-platform GUI ✅ Shipped
 One front-end (Tauri preferred — tiny native binaries) that calls the core and
-mirrors the macOS app's screens (main, indexing results with per-drive progress,
-stop). Ships Linux `.AppImage`/`.deb` first.
+mirrors the macOS app's screens (sync, drives, viewer, settings). Ships Linux `.AppImage`/`.deb` first.
 
 ### Phase 3 — Windows ✅ Shipped
 Package the GUI for Windows (`.msi`/`.exe`) and bundle a known-good `ffmpeg.exe`.

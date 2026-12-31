@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 )
 
 // videoFacts is what a finished video's own index says about it. Making a drive's videos asks
@@ -12,7 +16,75 @@ type videoFacts struct {
 	videoDur float64 // of the video stream alone; 0 = not known
 	frames   int     // 0 = not known
 	height   int     // in pixels; 0 = not known
+	hevc     bool    // the video stream is H.265
 	comment  string  // the comment tag, where we note what a video was made from
+}
+
+// They are remembered from one run to the next, by the file's size and time: on a network drive reading
+// them takes a dozen questions for each video.
+type keptFact struct {
+	Size     int64   `json:"size"`
+	Mod      int64   `json:"mod"`
+	Dur      float64 `json:"dur"`
+	VideoDur float64 `json:"videoDur,omitempty"`
+	Frames   int     `json:"frames,omitempty"`
+	Height   int     `json:"height,omitempty"`
+	Hevc     bool    `json:"hevc,omitempty"`
+	Comment  string  `json:"comment,omitempty"`
+}
+
+const (
+	factsName = "video-facts-2.json"
+	factsMost = 4000
+)
+
+// loadFacts fills knownFacts from the file, once; its lock is held.
+func loadFacts() {
+	if knownFacts.m != nil {
+		return
+	}
+	knownFacts.m = map[string]knownFact{}
+	kept := map[string]keptFact{}
+	readCacheJSON(factsName, &kept)
+	for p, k := range kept {
+		knownFacts.m[p] = knownFact{k.Size, time.Unix(0, k.Mod), videoFacts{k.Dur, k.VideoDur, k.Frames, k.Height, k.Hevc, k.Comment}}
+	}
+}
+
+// saveFacts keeps what was learned about the videos in the footage folder.
+func saveFacts() {
+	knownFacts.Lock()
+	defer knownFacts.Unlock()
+	if !knownFacts.news {
+		return
+	}
+	knownFacts.news = false
+	kept, root := map[string]keptFact{}, rootDir()+string(os.PathSeparator)
+	for p, k := range knownFacts.m {
+		if len(kept) < factsMost && strings.HasPrefix(p, root) && strings.HasSuffix(p, ".mp4") {
+			kept[p] = keptFact{k.size, k.mod.UnixNano(), k.v.dur, k.v.videoDur, k.v.frames, k.v.height, k.v.hevc, k.v.comment}
+		}
+	}
+	writeCacheJSON(factsName, kept)
+}
+
+// readAhead learns about all videos of these drives at the same time, instead of one after the other
+// as they are asked for.
+func readAhead(stamps []string) {
+	var mu sync.Mutex
+	var all []string
+	inParallel("", len(stamps), func(i int) {
+		dir := filepath.Join(rootDir(), stamps[i])
+		es, _ := os.ReadDir(dir)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range es {
+			if strings.HasSuffix(e.Name(), ".mp4") {
+				all = append(all, filepath.Join(dir, e.Name()))
+			}
+		}
+	})
+	inParallel("", len(all), func(i int) { readVideoFacts(all[i]) })
 }
 
 type boxSpan struct{ body, end int64 }
@@ -59,6 +131,42 @@ func (r *boxReader) seconds(b boxSpan) (float64, bool) {
 // readVideoFacts reads them from the file itself, a few KB of it. ok=false means it isn't a
 // plain, complete MP4 with a length: ask ffprobe then.
 func readVideoFacts(path string) (v videoFacts, ok bool) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return v, false
+	}
+	// They are asked for again and again in a run, and on a busy network drive each time takes seconds.
+	knownFacts.Lock()
+	loadFacts()
+	k, had := knownFacts.m[path]
+	knownFacts.Unlock()
+	if had && k.size == fi.Size() && k.mod.Equal(fi.ModTime()) {
+		return k.v, true
+	}
+	if v, ok = readFacts(path); ok {
+		if now, err := os.Stat(path); err == nil && now.Size() == fi.Size() && now.ModTime().Equal(fi.ModTime()) {
+			knownFacts.Lock()
+			knownFacts.news = true
+			knownFacts.m[path] = knownFact{fi.Size(), fi.ModTime(), v}
+			knownFacts.Unlock()
+		}
+	}
+	return v, ok
+}
+
+type knownFact struct {
+	size int64
+	mod  time.Time
+	v    videoFacts
+}
+
+var knownFacts struct {
+	sync.Mutex
+	m    map[string]knownFact
+	news bool
+}
+
+func readFacts(path string) (v videoFacts, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return v, false
@@ -108,6 +216,7 @@ func readVideoFacts(path string) (v videoFacts, ok bool) {
 			if m, ok := r.inside(b, "mdia", "minf", "stbl", "stsd"); ok {
 				if d := r.bytes(m.body, 44); d != nil { // 8 bytes, then the first entry
 					v.height = int(binary.BigEndian.Uint16(d[8+34:]))
+					v.hevc = string(d[12:16]) == "hvc1" || string(d[12:16]) == "hev1"
 				}
 			}
 		case "udta":

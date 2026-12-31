@@ -8,13 +8,6 @@
   <script src="theme.js"></script>
 </head>
 <body class="main">
-  <header class="top">
-    <b>Comma Sync</b>
-    <span class="beta hidden" id="beta" title="This is the beta build: new features to try before they reach the main app.">BETA</span>
-    <span class="gap"></span>
-    <button class="btn" id="settingsBtn" data-icon="gear" title="Sync order, automatic sync, speed limit, notifications, updates…">Settings…</button>
-  </header>
-
   <div class="banner bad hidden" id="ffmpegBanner" data-icon="warn">
     <div class="meta">
       <b>ffmpeg isn't installed</b>
@@ -53,9 +46,9 @@
           <div class="space hidden" id="outSpace"><span class="meter"><i></i></span><span></span></div>
         </div>
         <div class="frow">
-          <div class="fhead"><b>Raw HEVC chunks</b>
-            <button class="link hidden" id="chunksDefault" title="Keep the raw chunks in a folder inside the stitched videos folder">Use Default</button>
-            <button class="btn small" id="pickChunks" aria-label="Choose the folder for raw HEVC chunks">Choose…</button></div>
+          <div class="fhead"><b title="The raw footage from the comma, which stays here unless “Delete raw chunks after stitching” is on, and extra videos while they are being made.">Temporary files</b>
+            <button class="link hidden" id="chunksDefault" title="Keep the temporary files in a folder inside the stitched videos folder">Use Default</button>
+            <button class="btn small" id="pickChunks" aria-label="Choose the folder for temporary files">Choose…</button></div>
           <div class="fpath" id="chunksPath"></div>
           <div class="problem hidden" id="chunksWarn" data-icon="warn"><span></span></div>
           <div class="space hidden" id="chunksSpace"><span class="meter"><i></i></span><span></span></div>
@@ -114,7 +107,7 @@
 
     <section class="work">
       <div class="actions">
-        <button class="btn big primary" id="indexBtn" data-icon="list">Index Drives</button>
+        <button class="btn big primary" id="syncBtn" data-icon="down" title="Downloads and stitches every new drive. To pick drives, make extra videos or redo maps, go to Drives."></button>
         <button class="btn big danger hidden" id="stopBtn" data-icon="stop">Stop</button>
       </div>
       <div class="progress hidden" id="progress">
@@ -126,6 +119,7 @@
           </div>
           <div class="meter" id="bar"><i></i></div>
           <div class="fit figures" id="figures"></div>
+          <div id="side"></div>
         </div>
         <div class="tip hidden" id="wifiTip" data-icon="bulb">
           <small title="This computer reaches the comma over Wi-Fi, so every byte crosses two wireless hops. Ethernet leaves only the comma's own hop.">Connecting this computer to the router with Ethernet can make transfers faster.</small>

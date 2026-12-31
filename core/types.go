@@ -24,6 +24,9 @@ type Drive struct {
 	DeleteSoon bool `json:"deleteSoon,omitempty"`
 	// Trip is the GPS summary of a synced drive, when a track was made for it.
 	Trip *tripSummary `json:"trip,omitempty"`
+	// Extras are the extra videos in the drive's folder, by the names of their files: vertical,
+	// combined, vr360, driver_180, wide_180, wide_road_180.
+	Extras []string `json:"extras,omitempty"`
 	// newest is the newest camera file's time on the comma (unix seconds), for the
 	// "still recording?" check. Not part of the JSON.
 	newest int64

@@ -1,8 +1,7 @@
-// The list of every drive on this computer and on the comma, in its own window. Closing it
-// only hides it, so a scan carries on and the list is there the next time.
+// The Drives page: the list of every drive on this computer and on the comma.
 import {
-  $, bind, byteText, cameras, Channel, darkNow, distanceText, el, emit, get, icon, invoke, listen,
-  onSetting, opts, pad, plural, ready, say, setBar, show, stampNow, chunksDir,
+  $, bind, byteText, cameras, Channel, darkNow, dateText, distanceText, el, emit, get, icon, info, invoke, listen,
+  onSetting, opts, pad, pages, plural, ready, say, setBar, show, stampNow, chunksDir,
 } from "./common.js";
 
 let drives = [];
@@ -14,12 +13,14 @@ const ix = {                // the scan
   folderSecs: null, at: null,
   diag: "", why: "",        // what went wrong here, and why the comma didn't answer
   offline: false,
+  answered: false,          // the latest scan reached the comma; else what is known of it is from some earlier day
   comma: null,              // how full the comma is
 };
 
 const onComma = (d) => d.location === "device";
 const videosOnly = (d) => d.location === "stitched";
-const atRisk = (d) => !!d.deleteSoon && !d.synced;
+const marked = (d) => !!d.deleteSoon && !d.synced; // when the comma was last asked
+const atRisk = (d) => ix.answered && marked(d);
 const sizeText = (kb) => byteText(kb * 1024);
 const newestFirst = (a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : 0);
 const downloadable = () => drives.filter((d) => onComma(d) && !d.synced);
@@ -95,6 +96,7 @@ async function scan(searchNew = false) {
       diag: problem, why: end.why || "",
       offline: !final || !!end.why,  // not "nothing is on the comma": it may all be synced
     });
+    ix.answered = !ix.offline;
     if (end.localSecs != null) ix.folderSecs = end.localSecs;
     if (comma) ix.comma = comma;
     if (found.length) {
@@ -124,7 +126,7 @@ function stepText(p) {
   }
 }
 
-// ---- the top of the window -----------------------------------------------------
+// ---- the top of the page -----------------------------------------------------
 const newNetwork = () => ix.why.includes("hasn't been found on this network before");
 // Why the comma's own drives aren't here, in a few words. The full reason is the tooltip.
 function commaShort() {
@@ -143,8 +145,9 @@ function headText() {
     if (!drives.length) return "Scanning your footage folder and looking for your comma";
     return (step || "Scanning again…") + " · showing the previous list until it finishes";
   }
-  if (!drives.length) return ""; // the middle of the window says why
+  if (!drives.length) return ""; // the middle of the page says why
   if (ix.diag) return ix.diag;
+  if (info.web) return count + (ix.offline ? ` · ${commaShort()}` : "");
   const at = ix.at ? `${checked} at ${pad(ix.at.getHours())}:${pad(ix.at.getMinutes())}` + (ix.at.toDateString() === new Date().toDateString()
     ? `:${pad(ix.at.getSeconds())}` : ` on ${ix.at.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`) : "";
   return count + (ix.offline ? ` · ${commaShort()}` : " — on this computer and still on the comma") + at;
@@ -163,7 +166,7 @@ function drawHead() {
   show("netNote", newNetwork() && !ix.loading);
 
   const c = ix.comma;
-  show("storage", c);
+  show("storage", c && ix.answered);
   if (c) {
     const [, meter, text] = $("storage").children;
     setBar(meter, (c.totalKB - c.freeKB) / Math.max(c.totalKB, 1));
@@ -215,6 +218,12 @@ function makeRow(d) {
   box.setAttribute("aria-label", `Select ${d.stamp}`);
   const thumb = el("div", "thumb");
   thumb.append(icon(onComma(d) && !d.synced ? "down" : "film"));
+  // Only this opens the Viewer; a click anywhere else selects the drive.
+  const play = el("button", "watch hidden");
+  play.append(icon("play"));
+  play.title = "Watch this drive";
+  play.setAttribute("aria-label", `Watch ${d.stamp}`);
+  play.onclick = () => pages?.watch({ route: d.route, stamp: d.stamp, onComma: onComma(d) && !watchable(d), subtitle: subtitle(d) });
   const name = el("div", "name");
   if (d.hasAudio != null) { // null: the drive hasn't been read yet
     const sound = el("span", d.hasAudio ? "on" : "");
@@ -222,17 +231,20 @@ function makeRow(d) {
     sound.append(icon(d.hasAudio ? "sound" : "mute"));
     name.append(sound);
   }
-  name.append(el("b", "", d.stamp));
+  name.append(el("b", "", info.web ? dateText(d.stamp, { weekday: "short" }) : d.stamp));
   const meta = el("div", "meta");
   meta.append(name, el("small", "", subtitle(d)));
+  meta.lastChild.title = subtitle(d);
   const status = el("div", "status");
-  row.append(box, thumb, meta, status);
+  const picture = el("div", "picture");
+  picture.append(thumb, play);
+  row.append(box, picture, meta, status);
   row.addEventListener("click", (e) => {
     if (run.running || e.target.closest("button")) return;
     pick(d.route, e, e.target === box);
   });
   row.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); }); // don't select text
-  rows.set(d.route, { d, row, box, thumb, status, shows: "" });
+  rows.set(d.route, { d, row, box, thumb, play, status, shows: "" });
   thumb.dataset.stamp = d.stamp;
   thumbs.observe(thumb);
   return row;
@@ -286,12 +298,16 @@ function downloadEstimate() {
   return want < all ? ` · will download ${gb(want)} of ${gb(all)} GB` : ` · will download ${gb(all)} GB`;
 }
 
+// Its videos are here. In a run that is under way that can be sooner than the list knows.
+const watchable = (d) => d.synced || videosOnly(d) || (run.watchable || []).includes(d.route) || run.done.includes(d.route);
+
 // The right side of each row: where the drive is and its buttons, or how it is getting on.
 function drawStatuses() {
-  const done = new Set(run.done), failed = new Set(run.failed), got = new Set(run.transferred), watchable = new Set(run.watchable), queued = new Set(run.routes);
+  const done = new Set(run.done), failed = new Set(run.failed), got = new Set(run.transferred), early = new Set(run.watchable), queued = new Set(run.routes);
   document.body.classList.toggle("running", run.running);
   for (const r of rows.values()) {
     const d = r.d, at = d.route;
+    show(r.play, pages?.watch && watchable(d));
     let shows, build;
     if (run.running && run.route === at) {
       const bar = run.progress !== null;
@@ -299,17 +315,20 @@ function drawStatuses() {
       build = () => (bar ? [el("span", "meter"), el("small")] : [el("i", "spinner"), el("small")]);
     } else if (run.running) {
       const [cls, name, text] = done.has(at) ? ["good", "check", "Synced"] : failed.has(at) ? ["bad", "warn", "Failed"]
-        : watchable.has(at) ? ["good", "film", "Ready to watch"] : got.has(at) ? ["", "folder", "Transferred"] : queued.has(at) ? ["", "", "Queued"] : ["", "", ""];
-      shows = "run " + text;
+        : early.has(at) ? ["good", "film", "Ready to watch"] : got.has(at) ? ["", "folder", "Transferred"] : queued.has(at) ? ["", "", "Queued"] : ["", "", ""];
+      const made = watchable(d) ? d.extras || [] : null;
+      shows = "run " + text + (made || "none");
       build = () => {
         const s = el("small", cls, text);
         if (name) s.prepend(icon(name));
-        if (!watchable.has(at) || done.has(at)) return [s];
+        if (made && !text) return [extrasMade(made)];
+        if (made && done.has(at)) return [s, extrasMade(made)];
+        if (!early.has(at) || done.has(at)) return [s];
         s.title = "The individual videos are done. The extra ones come after the other drives.";
-        return [s, iconButton("folder", "Show this drive's videos", () => reveal(d))];
+        return [s, extrasMade(made), iconButton("folder", "Show this drive's videos", () => reveal(d))];
       };
     } else {
-      shows = "idle " + (done.has(at) ? "done" : failed.has(at) ? "failed" : "");
+      shows = "idle " + (done.has(at) ? "done" : failed.has(at) ? "failed" : "") + (d.extras || "");
       build = () => idleStatus(d, done.has(at), failed.has(at));
     }
     if (shows !== r.shows) {
@@ -345,11 +364,29 @@ async function openMap(d) {
     .catch((e) => { const why = String(e); say("The trip map couldn't be opened", why[0].toUpperCase() + why.slice(1) + "."); });
   if (noStreets) say("This map has no streets yet", `They couldn't be fetched: ${noStreets}. Comma Sync tries again when you next open the map from here, and at the end of the next sync. To have the streets without the internet, download your state or country in Settings, Maps.`);
 }
+// Which extra videos a drive has, close together on the right: a missing one leaves no gap.
+const ROUND = { vr360: "360°", driver_180: "180° driver", wide_180: "180° wide", wide_road_180: "180° wide and road" };
+function extrasMade(kinds) {
+  const box = el("span", "made"), round = Object.keys(ROUND).filter((k) => kinds.includes(k));
+  const place = (cls, has, what, mark) => {
+    if (!has) return;
+    const e = el("span", cls);
+    e.append(mark());
+    e.title = `Has a ${what} video`;
+    e.setAttribute("role", "img");
+    e.setAttribute("aria-label", e.title);
+    box.append(e);
+  };
+  place("vertical", kinds.includes("vertical"), "vertical", () => icon("vertical"));
+  place("combined", kinds.includes("combined"), "combined", () => icon("combined"));
+  place("round", round.length, round.map((k) => ROUND[k]).join(" and a "), () => el("b", "", round.includes("vr360") ? "360°" : "180°"));
+  return box;
+}
 function idleStatus(d, done, failed) {
   const out = [];
   if (done || failed) {
     const s = el("span", done ? "good" : "bad");
-    s.title = done ? "Synced this session" : "Last attempt had problems: see the output in the main window";
+    s.title = done ? "Synced this session" : "Last attempt had problems: see the output on the Sync page";
     s.append(icon(done ? "check" : "warn"));
     out.push(s);
   } else {
@@ -359,9 +396,12 @@ function idleStatus(d, done, failed) {
       : badge(onComma(d) ? "on comma" : "on this computer", ""));
     if (d.synced && !videosOnly(d)) out.push(badge("synced", "synced", "Already stitched — the videos are in your output folder"));
   }
+  const here = d.synced || videosOnly(d) || done;
+  if (here) out.push(extrasMade(d.extras || []));
   if (d.trip) out.push(iconButton("map", "Open the map of this drive (the .pdf next to its videos)", () => openMap(d)));
   if (d.synced || videosOnly(d)) out.push(iconButton("folder", "Show this drive's videos", () => reveal(d)));
   const act = el("button", "btn small", videosOnly(d) ? "Rebuild" : done || !onComma(d) || d.synced ? "Re-stitch" : "Download");
+  if (act.textContent !== "Download") act.title = "Makes the extra videos and maps that are switched on and that this drive doesn't have yet. Good ones are kept.";
   act.onclick = () => startBatch([d.route]);
   out.push(act);
   return out;
@@ -411,8 +451,9 @@ function drawFoot() {
   show("selRow", any && idle);
   show("idleFoot", idle && !(ix.loading && !any));
   show("runFoot", !idle);
-  $("runText").textContent = (run.counter ? `${run.counter} · ` : "") + `${run.tally || ""} — you can close this and come back.`;
+  $("runText").textContent = (run.counter ? `${run.counter} · ` : "") + (run.tally || "");
   $("stopBtn").disabled = run.stopping;
+  $("stopBtn").textContent = run.stopping ? "Stopping…" : "Stop";
   $("blocked").lastElementChild.textContent = run.blocked;
   show("blocked", idle && run.blocked);
 
@@ -428,8 +469,8 @@ function drawFoot() {
   $("selBtn").textContent = !sel.length ? "Download Selected"
     : (toGet === sel.length ? "Download" : toGet ? "Sync" : "Re-stitch") + ` Selected (${sel.length})`;
   $("selBtn").title = toGet && toGet < sel.length
-    ? `Downloads ${toGet} of the selected drives from the comma and re-stitches the other ${sel.length - toGet}, which are already here, in the sync order.`
-    : "Downloads the selected drives that are still on the comma and re-stitches the ones already here, in the sync order.";
+    ? `Downloads ${toGet} of the selected drives from the comma and makes what the other ${sel.length - toGet}, which are already here, don't have yet, in the sync order.`
+    : "Downloads the selected drives that are still on the comma and makes what the ones already here don't have yet, in the sync order.";
   $("selBtn").disabled = !sel.length || !!run.blocked;
   const maps = canRedoMaps(sel).length;
   $("mapsBtn").textContent = `Redo Maps (${maps})`;
@@ -455,7 +496,7 @@ const startBatch = (routes, skipSynced = false) => begin(["batch", ...(skipSynce
 // soon on top when that's switched on.
 function inOrder(list) {
   const newest = get("syncOrder") === "newest", riskFirst = get("atRiskFirst");
-  return [...list].sort((a, b) => (riskFirst && atRisk(b) - atRisk(a)) || (newest ? newestFirst(a, b) : newestFirst(b, a)));
+  return [...list].sort((a, b) => (riskFirst && marked(b) - marked(a)) || (newest ? newestFirst(a, b) : newestFirst(b, a)));
 }
 function syncNew() {
   const list = inOrder(drives.filter((d) => !d.synced && !videosOnly(d)));
@@ -479,7 +520,6 @@ $("allBtn").onclick = () => process(downloadable(), true);
 $("stopBtn").onclick = () => emit("do", { action: "stop" });
 $("refresh").onclick = () => scan();
 $("searchNet").onclick = () => scan(true);
-$("closeBtn").onclick = () => invoke("close_window");
 $("selAll").onchange = (e) => selectAll(e.target.checked);
 bind("syncOrder");
 
@@ -563,7 +603,7 @@ function countOrder() {
 }
 for (const b of document.querySelectorAll("[data-sort]")) {
   b.onclick = () => {
-    const by = { newest: newestFirst, oldest: (a, c) => newestFirst(c, a), risk: (a, c) => atRisk(c) - atRisk(a) || newestFirst(c, a) }[b.dataset.sort];
+    const by = { newest: newestFirst, oldest: (a, c) => newestFirst(c, a), risk: (a, c) => marked(c) - marked(a) || newestFirst(c, a) }[b.dataset.sort];
     $("olist").append(...[...$("olist").children].sort((a, c) => by(a.drive, c.drive)));
     countOrder();
   };
@@ -604,6 +644,17 @@ function opened() {
   if (get("indexOnOpen") || !drives.length || loadCache().from !== folders()) scan(); else draw();
 }
 listen("drives-shown", opened);
+// An extra video is in its folder: the list has it at once, while the run goes on.
+listen("core-event", (e) => {
+  if (!String(e.payload).includes('"type":"extra"')) return;
+  const { route, phase } = JSON.parse(e.payload), d = drives.find((o) => o.route === route || o.stamp === route);
+  if (!d || !phase || d.extras?.includes(phase)) return;
+  d.extras = [...(d.extras || []), phase];
+  saveCache();
+  drawStatuses();
+});
+// The web app's server notices when the comma leaves, also while nobody scans.
+listen("comma-here", (e) => { if (!e.payload && ix.answered && !ix.loading) { ix.answered = false; draw(); } });
 onSetting((k) => {
   if (k === "out" || k === "chunks") { pictures.clear(); scan(); }
   else if (k === "syncOrder") drawFoot();
@@ -613,10 +664,7 @@ onSetting((k) => {
 addEventListener("keydown", (e) => {
   if ($("order").open) return;
   const cmd = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  if (e.key === "Escape") invoke("close_window");
-  else if (cmd && k === "a" && !run.running && drives.length) { e.preventDefault(); selectAll(selected.size !== drives.length); }
-  else if (cmd && e.shiftKey && k === "s" && !run.running) { e.preventDefault(); syncNew(); }
-  else if (cmd && k === ".") { e.preventDefault(); emit("do", { action: "stop" }); }
+  if (cmd && k === "a" && !run.running && drives.length) { e.preventDefault(); selectAll(selected.size !== drives.length); }
 });
 
 const last = loadCache();

@@ -58,6 +58,20 @@ func featherMaskPNG(w, h, feather int) (string, error) {
 	return f.Name(), nil
 }
 
+// verticalThere is the drive's vertical video in this arrangement, if it has one, and whether it is up
+// to date: it is made again in place when it predates the current renderer (e.g. it has the old
+// hard-edged overlay) as well as when its sources changed.
+func verticalThere(outdir, stamp, pos string, inputs []string) (path string, fresh bool) {
+	existing, _ := filepath.Glob(filepath.Join(outdir, stamp+"__vertical*.mp4"))
+	for _, m := range existing {
+		if v, ok := mp4CommentTag(m, "csync-vertical="); ok && v == pos {
+			ver, _ := mp4CommentTag(m, "csync-render=")
+			return m, ver == verticalRenderTag() && outputFresh(m, inputs)
+		}
+	}
+	return "", false
+}
+
 // verticalVideo builds a portrait, phone-friendly composite: the wide camera in one
 // pane and the driver camera in the other, stacked vertically at native resolution
 // (1928x2416). The sharp road camera is overlaid on the wide pane at its calibrated
@@ -90,25 +104,24 @@ func verticalVideo(ctx context.Context, outdir, stamp, suffix string, pg *progre
 	// ("__vertical (2).mp4") instead of skipping or overwriting, so you can have one of
 	// each in the drive's folder. A same-position file only re-renders if the source
 	// videos changed since it was made.
-	out := ""
-	existing, _ := filepath.Glob(filepath.Join(outdir, stamp+"__vertical*.mp4"))
-	for _, m := range existing {
-		if v, ok := mp4CommentTag(m, "csync-vertical="); ok && v == pos {
-			// Rebuild in place when the file predates the current renderer (e.g. it has
-			// the old hard-edged overlay) as well as when its sources changed.
-			ver, _ := mp4CommentTag(m, "csync-render=")
-			if ver == verticalRenderTag() && outputFresh(m, inputs) {
-				logf("      vertical [driver %s] already rendered — skipped re-encode: %s", pos, filepath.Base(m))
-				return nil
-			}
-			out = m // stale — rebuild it in place
-			break
-		}
+	out, fresh := verticalThere(outdir, stamp, pos, inputs)
+	if fresh {
+		logf("      vertical [driver %s] already rendered — skipped re-encode: %s", pos, filepath.Base(out))
+		return nil
 	}
 	if out == "" {
 		out = freeVariantPath(outdir, stamp, "vertical")
 	}
-	part := out + ".part"
+	size := int64(mp4Duration(wide) * 20e6 / 8)
+	inputs, here, err := workInputs(ctx, inputs, size, pg)
+	if err != nil {
+		return extraFailed(ctx, "vertical video", out, stamp, err)
+	}
+	wide, driver = inputs[0], inputs[1]
+	if haveRoad {
+		road = inputs[2]
+	}
+	part := workPart(out, here)
 	os.Remove(part)
 
 	// [0]=wide [1]=driver [2]=road (optional). Sharpen the wide's center with the road
@@ -190,11 +203,11 @@ func verticalVideo(ctx context.Context, outdir, stamp, suffix string, pg *progre
 		"-metadata", "comment=csync-vertical="+pos+";csync-render="+verticalRenderTag(),
 		"-f", "mp4", part)
 
-	err := runFFmpegProgress(ctx, args, mp4Duration(wide), 0, "vertical video", pg)
+	err = runFFmpegProgress(ctx, args, mp4Duration(wide), 0, "vertical video", pg)
 	if err := extraRenderOK(err, part, inputs, maxShift); err != nil {
 		return extraFailed(ctx, "vertical video", out, stamp, err)
 	}
-	if err := os.Rename(part, out); err != nil {
+	if err := deliver(part, out, "vertical video"); err != nil {
 		return extraFailed(ctx, "vertical video", out, stamp, err)
 	}
 	tag := "wide+driver"

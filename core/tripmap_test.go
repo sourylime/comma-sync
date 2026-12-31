@@ -238,7 +238,8 @@ func TestMapsAreMendedLater(t *testing.T) {
 	makeTripMap(dir, stamp)
 	makeTripMap(second, filepath.Base(second))
 	t.Setenv("WITH_TRIPS", "1")
-	mendMaps() // still down
+	mendMaps()            // still down
+	streetsDown.why = nil // another run
 	if notes() != [2]string{mapNote, mapNote} {
 		t.Fatalf("got %q", notes())
 	}
@@ -381,13 +382,13 @@ func TestTripMapsWithoutChunks(t *testing.T) {
 	light, dark := mapPath(dir, stamp, false), mapPath(dir, stamp, true)
 
 	t.Setenv("WITH_TRIPS", "0")
-	if _, err := stitchVideos(stamp, false); err != nil || fileExists(light) || fileExists(dark) {
+	if err := stitchRoute(stamp); err != nil || fileExists(light) || fileExists(dark) {
 		t.Fatalf("trip maps are off: %v", err)
 	}
 	t.Setenv("WITH_TRIPS", "1")
 	for _, vertical := range []string{"0", "1"} {
 		t.Setenv("WITH_VERTICAL", vertical)
-		if _, err := stitchVideos(stamp, false); err != nil {
+		if err := stitchRoute(stamp); err != nil {
 			t.Fatal(err)
 		}
 		if !fileExists(light) || !fileExists(dark) {
@@ -398,5 +399,56 @@ func TestTripMapsWithoutChunks(t *testing.T) {
 	}
 	if now, _ := os.ReadFile(tripPath(dir, stamp)); !bytes.Equal(now, track) {
 		t.Error("the track was changed")
+	}
+}
+
+// A drive whose track and maps are there isn't taken through the maps step again.
+func TestCurrentTripsAreLeftAlone(t *testing.T) {
+	dir, stamp := pretendTrip(t)
+	clearLive(t)
+	t.Setenv("WITH_TRIPS", "1")
+	t.Setenv("MAP_STREETS", "0")
+	t.Setenv("CHUNKS_DIR", t.TempDir())
+	if tripIsCurrent(nil, dir, stamp) {
+		t.Error("it has a track and no map")
+	}
+	makeTrip(nil, dir, stamp)
+	if !fileExists(mapPath(dir, stamp, false)) || !tripIsCurrent(nil, dir, stamp) {
+		t.Fatal("the map was made, and that is all there is to do")
+	}
+	var buf bytes.Buffer
+	listen := func(w io.Writer, json bool) {
+		time.Sleep(50 * time.Millisecond) // what is on its way still goes to the one before
+		writeMu.Lock()
+		eventOverride, jsonProgress = w, json
+		writeMu.Unlock()
+	}
+	said := func() string {
+		time.Sleep(50 * time.Millisecond)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return buf.String()
+	}
+	listen(&buf, true)
+	t.Cleanup(func() { listen(nil, false) })
+	makeTrip(nil, dir, stamp)
+	if s := said(); s != "" {
+		t.Errorf("it said %s", s)
+	}
+	t.Setenv("MAP_STYLE", "both")
+	if tripIsCurrent(nil, dir, stamp) {
+		t.Error("a dark one is wanted now")
+	}
+	makeTrip(nil, dir, stamp)
+	if s := said(); !strings.Contains(s, `"percent":100`) || !tripIsCurrent(nil, dir, stamp) {
+		t.Errorf("the bar doesn't get to its end: %s", s)
+	}
+	must(t, os.MkdirAll(filepath.Join(chunksDir(), "r--0"), 0o755))
+	must(t, os.WriteFile(filepath.Join(chunksDir(), "r--0", "qlog"), []byte("x"), 0o644))
+	if tripIsCurrent([]string{"r--0"}, dir, stamp) {
+		t.Error("there are logs newer than the track")
+	}
+	if !tripIsCurrent([]string{}, t.TempDir(), "2026-12-05_10-00-00") {
+		t.Error("without a track or logs there is nothing to make")
 	}
 }

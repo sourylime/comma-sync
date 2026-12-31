@@ -1,0 +1,125 @@
+/* The viewer: a drive's video on the left with its controls, cameras and files, its map on the right. */
+:root {
+  color-scheme: light dark;
+  --bg: #ececec; --card: #fff; --ink: #1d1d1f; --gray: #6e6e73; --line: rgba(0, 0, 0, 0.12); --track: rgba(0, 0, 0, 0.16); --accent: #0a6fdf; --hover: rgba(0, 0, 0, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #1e1e20; --card: #2b2b2e; --ink: #f2f2f4; --gray: #a0a0a6; --line: rgba(255, 255, 255, 0.12); --track: rgba(255, 255, 255, 0.2); --accent: #4a9bff; --hover: rgba(255, 255, 255, 0.09); }
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #1e1e20; --card: #2b2b2e; --ink: #f2f2f4; --gray: #a0a0a6; --line: rgba(255, 255, 255, 0.12); --track: rgba(255, 255, 255, 0.2); --accent: #4a9bff; --hover: rgba(255, 255, 255, 0.09); }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; gap: 14px; padding: 14px; overflow: hidden; background: var(--bg); color: var(--ink);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; cursor: default;
+}
+.hidden { display: none !important; }
+button { font: inherit; color: inherit; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+small { font-size: 12px; color: var(--gray); }
+.gap { flex: 1; }
+.btn { padding: 4px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); white-space: nowrap; }
+.btn:active { filter: brightness(0.9); }
+.btn.primary { color: #fff; border-color: transparent; background: #0a6fdf; }
+.plain { flex: none; display: flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 5px; border: 0; border-radius: 7px; background: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.plain:hover { background: var(--hover); }
+.plain[aria-pressed="true"] { color: var(--accent); }
+
+.left { flex: 3 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.right { flex: 2 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.left > *, .right > * { flex: none; }
+
+@media (max-width: 800px) { .left { flex: 2 1 0; } .right { flex: 1 1 0; } #clock, #long { padding: 0 4px; } } /* so that all the buttons have room */
+
+/* ---- the video ---- */
+.left > .stage { flex: 1 1 0; min-height: 200px; display: flex; flex-direction: column; gap: 6px; }
+.screen { flex: 1 1 0; min-height: 0; position: relative; overflow: hidden; border-radius: 10px; background: #000; }
+.screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.screen video:not(.on) { opacity: 0; pointer-events: none; } /* getting ready */
+.screen video.coming { opacity: 1; } /* behind the one that is shown, so that it is drawn before it is seen */
+.screen video.on { z-index: 1; background: #000; }
+.around { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; background: #000; touch-action: none; cursor: grab; }
+.around:active { cursor: grabbing; }
+#loading { position: absolute; z-index: 3; left: 50%; top: 50%; translate: -50% -50%; padding: 6px 14px 6px 36px; border-radius: 99px; color: #fff; background: rgba(0, 0, 0, 0.6); pointer-events: none; }
+#loading::before { content: ""; position: absolute; left: 12px; top: 50%; width: 14px; height: 14px; margin-top: -8px; border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: #fff; border-radius: 50%; animation: turn 0.8s linear infinite; }
+@keyframes turn { to { rotate: 1turn; } }
+#light { position: absolute; z-index: 2; left: 10px; top: 10px; padding: 3px 9px; border-radius: 99px; color: #fff; background: rgba(0, 0, 0, 0.55); }
+.stage.idle:fullscreen #light { opacity: 0; }
+#ahead { position: absolute; z-index: 2; right: 10px; top: 10px; background: color-mix(in srgb, var(--card) 88%, transparent); }
+.screen .note { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 12px 16px; color: #fff; background: rgba(0, 0, 0, 0.6); }
+.screen video::-webkit-media-text-track-container { display: none !important; } /* drawn by subtitles.js */
+#subs { position: absolute; z-index: 2; left: 50%; bottom: 0; transform: translateX(-50%); text-align: center; text-wrap: balance; line-height: 1.32; pointer-events: none; }
+#subs span { padding: 0.12em 0.45em; border-radius: 0.25em; white-space: pre-line; overflow-wrap: anywhere; color: #fff; background: rgba(0, 0, 0, 0.72); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.playbar { display: flex; align-items: center; gap: 2px; }
+.playbar svg { width: 21px; height: 21px; }
+#play svg { fill: currentColor; }
+#clock, #long { flex: none; padding: 0 8px; color: var(--gray); font-variant-numeric: tabular-nums; }
+#seek { flex: 1; min-width: 60px; height: 24px; margin: 0; appearance: none; -webkit-appearance: none; background: none; --at: 0%; --ready: 0%; }
+#seek::-webkit-slider-runnable-track { height: 5px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--at), color-mix(in srgb, var(--accent) 38%, var(--track)) var(--at) var(--ready), var(--track) var(--ready)); }
+#seek::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 15px; margin-top: -5px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.25), 0 1px 3px rgba(0, 0, 0, 0.4); }
+#seek.clipping { --clip: linear-gradient(to right, transparent var(--from), #ff9f0a var(--from) var(--to), transparent var(--to)); }
+#seek.clipping::-webkit-slider-runnable-track { background: var(--clip), var(--track); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); white-space: nowrap; }
+.chip:hover { border-color: var(--gray); }
+.chip:is([aria-selected="true"], [aria-pressed="true"]) { color: #fff; border-color: transparent; background: #0a6fdf; }
+.chip.busy { animation: wait 0.9s ease-in-out 0.25s infinite alternate; }
+@keyframes wait { to { opacity: 0.45; } }
+
+/* Full screen: the same controls, on the picture, and gone while the mouse rests. */
+.stage:fullscreen { gap: 0; background: #000; --card: #2b2b2e; --ink: #f2f2f4; --gray: #c4c4ca; --line: rgba(255, 255, 255, 0.18); --track: rgba(255, 255, 255, 0.3); --accent: #4a9bff; --hover: rgba(255, 255, 255, 0.14); color: var(--ink); }
+.stage:fullscreen .screen { border-radius: 0; }
+.stage:fullscreen .controls { position: absolute; z-index: 3; left: 0; right: 0; bottom: 0; padding: 40px 26px 20px; background: linear-gradient(transparent, rgba(0, 0, 0, 0.8)); transition: opacity 0.25s; }
+.stage:fullscreen .chips { justify-content: center; padding-top: 6px; }
+.stage:fullscreen #clipBtn { display: none; }
+.stage.idle:fullscreen { cursor: none; }
+.stage.idle:fullscreen .controls { opacity: 0; }
+
+/* ---- a clip ---- */
+.clip { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.cliprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cliprow b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.clip .chip { background: var(--bg); }
+.clip .chip[aria-pressed="true"] { background: #0a6fdf; }
+
+/* ---- the files ---- */
+.files { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 0 12px; }
+.file { display: flex; align-items: center; border-radius: 7px; }
+.file:hover { background: var(--hover); }
+.open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 7px; border: 0; background: none; text-align: left; }
+.open span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.open svg { width: 16px; height: 16px; color: var(--gray); }
+.get { flex: none; display: flex; align-items: center; justify-content: center; width: 27px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--accent); }
+.get:hover { background: var(--hover); }
+.get svg { width: 16px; height: 16px; }
+.note { text-align: center; }
+.note:empty, .credit:empty { display: none; }
+
+/* ---- the map ---- */
+.mapbox { flex: 1 1 0; min-height: 0; position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+.mapbox canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.mapbox canvas:active { cursor: grabbing; }
+.whole { position: absolute; right: 10px; top: 10px; }
+.zoom { position: absolute; right: 10px; bottom: 26px; display: flex; flex-direction: column; }
+.zoom .btn { width: 30px; height: 30px; padding: 0; font-size: 17px; }
+.zoom .in { border-radius: 8px 8px 0 0; }
+.zoom .out { border-top: 0; border-radius: 0 0 8px 8px; }
+.speed { position: absolute; left: 10px; top: 10px; padding: 3px 10px; border-radius: 99px; font-weight: 600; font-variant-numeric: tabular-nums; color: #fff; background: #0a6fdf; pointer-events: none; }
+.credit { position: absolute; right: 0; bottom: 0; padding: 1px 6px; border-radius: 6px 0 0; font-size: 9.5px; color: var(--ink); background: color-mix(in srgb, var(--bg) 65%, transparent); pointer-events: none; }
+
+/* ---- questions ---- */
+dialog { width: 380px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--card); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+dialog::backdrop { background: rgba(0, 0, 0, 0.25); }
+dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+h1 { margin: 0; font-size: 15px; }
+p { margin: 0; overflow-wrap: anywhere; }
+.keys { display: flex; justify-content: flex-end; gap: 8px; }
+.meter { height: 6px; border-radius: 3px; overflow: hidden; background: var(--track); }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.picks { border: 1px solid var(--line); border-radius: 8px; overflow-y: auto; max-height: 40vh; }
+.pickrow { display: flex; justify-content: space-between; width: 100%; padding: 7px 11px; border: 0; background: none; text-align: left; }
+.pickrow:hover { background: var(--hover); }
+.pickrow + .pickrow { border-top: 1px solid var(--line); }
+.pickrow[aria-pressed="true"]::after { content: "✓"; color: var(--accent); font-weight: 700; }

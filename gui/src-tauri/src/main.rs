@@ -6,12 +6,13 @@
 mod jobs;
 mod sizes;
 mod system;
+mod viewer;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const TRAY: &str = "tray";
@@ -76,32 +77,6 @@ fn open_main(app: &AppHandle) -> tauri::Result<()> {
     let size = sizes::opening(app, &conf.label, (conf.width, conf.height), (conf.min_width.unwrap_or(0.0), conf.min_height.unwrap_or(0.0)));
     WebviewWindowBuilder::from_config(app, &conf)?.inner_size(size.width, size.height).maximized(size.maximized).build()?;
     Ok(())
-}
-
-/// Open the list of drives or the settings, or bring it forward. Async because making a
-/// window from a sync command deadlocks on Windows.
-#[tauri::command]
-async fn open_window(app: AppHandle, name: String) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window(&name) {
-        show(&w);
-        let _ = app.emit(&format!("{name}-shown"), ());
-        return Ok(());
-    }
-    let (page, title, size, min): (_, _, (f64, f64), (f64, f64)) = match name.as_str() {
-        "drives" => ("drives.html", "Drives", (820.0, 660.0), (720.0, 440.0)),
-        // Its longest page (Sync) fits without scrolling.
-        "settings" => ("settings.html", "Settings", (660.0, 760.0), (460.0, 360.0)),
-        _ => return Err("no such window".into()),
-    };
-    let size = sizes::opening(&app, &name, size, min);
-    WebviewWindowBuilder::new(&app, &name, WebviewUrl::App(page.into()))
-        .title(format!("{title} - {}", app_name(&app)))
-        .inner_size(size.width, size.height)
-        .min_inner_size(min.0, min.1)
-        .maximized(size.maximized)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -219,7 +194,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayItems> {
             &PredefinedMenuItem::separator(app)?,
             &sync,
             &stop,
-            &MenuItem::with_id(app, "drives", "Index Drives", true, None::<&str>)?,
+            &MenuItem::with_id(app, "drives", "Show Drives…", true, None::<&str>)?,
             &MenuItem::with_id(app, "footage", "Open Footage Folder", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "open", format!("Open {}", app_name(app)), true, None::<&str>)?,
@@ -270,6 +245,7 @@ fn tray_status(app: AppHandle, ui: State<Ui>, text: String, running: bool) {
 fn request_quit(app: &AppHandle) {
     if !app.state::<jobs::Jobs>().running() {
         sizes::keep(app);
+        app.state::<viewer::Viewer>().close();
         app.exit(0);
         return;
     }
@@ -293,6 +269,7 @@ fn request_quit(app: &AppHandle) {
             std::thread::spawn(move || {
                 // So the page takes what follows as a stop, not as a sync that finished.
                 let _ = a.emit("core-stopping", ());
+                a.state::<viewer::Viewer>().close();
                 a.state::<jobs::Jobs>().stop_and_wait();
                 sizes::keep(&a);
                 a.exit(0);
@@ -315,7 +292,7 @@ fn main() {
     {
         builder = builder.plugin(tauri_plugin_notification::init());
     }
-    builder = builder.manage(jobs::Jobs::default()).manage(Ui::default()).manage(sizes::Sizes::default());
+    builder = builder.manage(jobs::Jobs::default()).manage(Ui::default()).manage(sizes::Sizes::default()).manage(viewer::Viewer::default());
     builder
         .setup(|app| Ok(open_main(app.handle())?))
         .on_window_event(|window, event| {
@@ -327,27 +304,17 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 sizes::keep(window.app_handle());
                 let app = window.app_handle();
-                match window.label() {
-                    "main" => {
-                        api.prevent_close();
-                        if app.state::<Ui>().tray_on.load(Ordering::SeqCst) {
-                            let _ = window.hide();
-                        } else {
-                            request_quit(app);
-                        }
-                    }
-                    // Kept, hidden: a scan it started carries on, and its list is there next time.
-                    "drives" => {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
-                    _ => {}
+                api.prevent_close();
+                if app.state::<Ui>().tray_on.load(Ordering::SeqCst) {
+                    let _ = window.hide();
+                    let _ = app.emit("window-hidden", ()); // nothing goes on playing
+                } else {
+                    request_quit(app);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             about,
-            open_window,
             show_main_window,
             close_window,
             set_appearance,
@@ -387,6 +354,10 @@ fn main() {
             system::notify,
             system::login_item,
             system::set_login_item,
+            viewer::open_viewer,
+            viewer::close_viewer,
+            viewer::has_videos,
+            viewer::viewer_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Comma Sync");

@@ -1,5 +1,12 @@
-// Shared by the app's windows: the settings, what the core is told, and how things are worded.
-const { core, event } = window.__TAURI__;
+// Shared by the app's pages: the settings, what the core is told, and how things are worded.
+import { el, icon } from "./drawings.js";
+
+export { el, icon };
+// The pages are in frames of the app's one window, and it is the one that can talk to the app.
+let around = null;
+try { around = parent !== window && parent.pages ? parent : null; } catch { /* somebody else's page */ }
+export const pages = around?.pages || window.pages;
+const { core, event } = (around || window).__TAURI__;
 export const { invoke, Channel } = core;
 export const { listen, emit } = event;
 
@@ -23,25 +30,27 @@ const DEFAULTS = {
   syncOrder: "oldest",     // oldest, newest, choose
   atRiskFirst: true,
   allFirst: true,
-  extrasLast: true,        // every drive's individual videos before any extra one (main window)
+  extrasLast: true,        // every drive's individual videos before any extra one (Sync page)
   commaAddress: "",        // empty = the core finds the comma
   limitSpeed: false,
   autoSync: false, lastAutoSync: 0,
   nvCard: "",              // which NVIDIA card makes the extra videos, by its id; empty = automatic
   trips: false, mapStreets: true,
   mapStyle: "",            // light, dark, both; set once, from how the system looks
-  indexOnOpen: true,       // scan each time the drives window opens, or only when asked to
+  indexOnOpen: true,       // scan each time the Drives page opens, or only when asked to
   tray: false,
   taskbar: true,
   notifyOn: true,
   wifiTip: true,
+  viewerPlays: true,       // a drive plays when it is opened
   theme: "auto",
   autoUpdate: true,
   oneClick: false, updatingTo: "", // put new versions in from the app; the one being put in
 };
+export const settingNames = Object.keys(DEFAULTS);
 const RAW = "Raw HEVC Chunks"; // the core's own name for the folder inside
 
-const me = Math.random(); // tells this window's own news from the others'
+const me = Math.random(); // tells this page's own news from the others'
 const values = {};
 const watchers = [];
 for (const [k, d] of Object.entries(DEFAULTS)) values[k] = parse(d, localStorage.getItem(k));
@@ -68,7 +77,7 @@ function changed(k, v) {
 }
 listen("setting", (e) => { if (e.payload.from !== me) changed(e.payload.k, e.payload.v); });
 
-// Before the first use of a new version (the main window does this).
+// Before the first use of a new version (the Sync page does this).
 export function firstRun() {
   // Folders set by an earlier version count as chosen; only a new install is asked to
   // confirm where footage goes.
@@ -86,7 +95,7 @@ export const darkNow = () => (get("theme") === "auto" ? systemDark() : get("them
 const insideChunks = () => get("out").replace(/[\\/]+$/, "") + info.sep + RAW;
 export const chunksDir = () => get("chunks") || insideChunks();
 
-// A checkbox or list that shows a setting and changes it, in whichever window it is.
+// A checkbox or list that shows a setting and changes it, on whichever page it is.
 export function bind(id, key = id) {
   const el = $(id), check = el.type === "checkbox";
   const show = () => { if (check) el.checked = get(key); else el.value = get(key); };
@@ -170,6 +179,12 @@ export function live(cams) {
   };
 }
 
+// Shows one of the pages, in front.
+export function openPage(name) {
+  if (around) around.pages.go(name); else invoke("open_window", { name });
+  return invoke("show_main_window");
+}
+
 // ---- before a run --------------------------------------------------------------
 export const ask = (title, body, ok, cancel = null) => invoke("ask", { title, body, ok, cancel });
 export const say = (title, body) => ask(title, body, "OK");
@@ -185,7 +200,7 @@ export async function folderProblems() {
   return { out, chunks: get("chunks") ? await at(get("chunks")) : out };
 }
 
-// Whether a run can start. Asked in the window the button was pressed in; `quietly` never
+// Whether a run can start. `quietly` never
 // puts anything on screen (automatic syncs).
 export async function ready(quietly = false) {
   const no = async (why) => { if (!quietly) await say("Can't sync yet", why); return false; };
@@ -198,10 +213,10 @@ export async function ready(quietly = false) {
   if (get("foldersConfirmed")) return true;
   if (quietly) return false;
   const yes = await ask("Save footage here?",
-    `Stitched videos will be saved in:\n${get("out")}\n\nRaw chunks go in:\n${chunksDir()}\n\n` +
-    "A drive is about 6 GB an hour of driving. You can change either folder in the main window.",
+    `Stitched videos will be saved in:\n${get("out")}\n\nTemporary files, such as the raw footage from the comma, go in:\n${chunksDir()}\n\n` +
+    "A drive is about 6 GB an hour of driving. You can change either folder on the Sync page.",
     "Continue", "Choose Folders…");
-  if (yes) set("foldersConfirmed", true); else invoke("show_main_window");
+  if (yes) set("foldersConfirmed", true); else openPage("sync");
   return yes;
 }
 
@@ -211,6 +226,11 @@ export const pad = (n) => String(n).padStart(2, "0");
 export function stampNow() {
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+}
+// "Mar 14, 8:05 AM" from a drive's name; anything else stays as it is.
+export function dateText(stamp, more = {}) {
+  const m = /^(\d+)-(\d+)-(\d+)_(\d+)-(\d+)/.exec(stamp);
+  return m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5]).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...more }) : stamp;
 }
 export function byteText(b) {
   const gb = b / 1024 ** 3;
@@ -236,43 +256,8 @@ export function distanceText(km) {
 }
 
 // ---- pages ---------------------------------------------------------------------
-export function el(tag, cls = "", text = "") {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-}
 export const show = (e, on) => (typeof e === "string" ? $(e) : e).classList.toggle("hidden", !on);
 
-const ICONS = {
-  gear: '<circle cx="12" cy="12" r="3.1"/><path d="M19.4 14.6a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1.1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1.1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
-  list: '<rect x="3" y="4.5" width="18" height="15" rx="2.4"/><path d="M10 9h7.5M10 12h7.5M10 15h7.5M6.5 9h.01M6.5 12h.01M6.5 15h.01"/>',
-  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
-  warn: '<path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17h.01"/>',
-  update: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v8M8.5 12.5l3.5 3.5 3.5-3.5"/>',
-  bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>',
-  close: '<path d="M6 6l12 12M18 6L6 18"/>',
-  refresh: '<path d="M20 11.5a8 8 0 1 0-2.3 6.2M20 5v6.5h-6.5"/>',
-  down: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v8M8.5 12l3.5 3.5 3.5-3.5"/>',
-  film: '<rect x="3" y="5" width="18" height="14" rx="2.4"/><path d="M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21"/>',
-  sound: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>',
-  mute: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.8l4.5 4.5M20.5 9.8L16 14.3"/>',
-  map: '<path d="M9 4.5L3.5 7v12.5L9 17l6 2.5 5.5-2.5V4.5L15 7zM9 4.5V17M15 7v12.5"/>',
-  arrow: '<path d="M12 4.5v15M5.5 13l6.5 6.5 6.5-6.5"/>',
-  spark: '<path d="M10 3.5l1.9 5.1 5.1 1.9-5.1 1.9L10 17.5l-1.9-5.1L3 10.5l5.1-1.9zM18 14.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/>',
-  tick: '<path d="M5 12.8l4.6 4.7L19 7"/>',
-  folder: '<path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.3l2.8 2.8L16 9.5"/>',
-  wifi: '<path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.5 13a8 8 0 0 1 11 0M9.6 16.3a3.6 3.6 0 0 1 4.8 0M12 19.3h.01"/>',
-  grip: '<path d="M5 9h14M5 15h14"/>',
-};
-export function icon(name) {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "0 0 24 24");
-  s.setAttribute("aria-hidden", "true");
-  s.innerHTML = ICONS[name]; // only ever one of the drawings above
-  return s;
-}
 for (const e of document.querySelectorAll("[data-icon]")) e.prepend(icon(e.dataset.icon));
 
 export function setBar(e, fraction) { e.firstElementChild.style.width = Math.min(100, Math.max(0, fraction * 100)) + "%"; }
@@ -292,8 +277,8 @@ export async function copyText(text) {
 addEventListener("contextmenu", (e) => { if (!e.target.closest(".selectable, input[type=text]")) e.preventDefault(); });
 addEventListener("keydown", (e) => {
   const cmd = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (around?.pages.key(e)) { e.preventDefault(); return; }
   if (k === "f5" || (cmd && k === "r")) e.preventDefault();
   else if (cmd && k === "w") { e.preventDefault(); invoke("close_window"); }
   else if (cmd && k === "q") { e.preventDefault(); invoke("quit"); }
-  else if (cmd && k === ",") { e.preventDefault(); invoke("open_window", { name: "settings" }); }
 });

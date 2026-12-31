@@ -121,6 +121,13 @@ func emit(e ProgressEvent) {
 		}
 		return
 	}
+	if e.Type == "side" && e.Message != "" { // a percentage, too; that it is over has to arrive
+		select {
+		case evCh <- e:
+		default:
+		}
+		return
+	}
 	// Everything else is worth waiting a moment for — but only a moment. These are
 	// emitted from worker pools too, and a reader that has stopped taking events must
 	// cost us a log line, never the run.

@@ -91,9 +91,12 @@ func verifyVideoOutput(path string, wantFrames int, fps float64) error {
 	return checkVideo(path, wantFrames, wantFrames, fps)
 }
 
+const endFrames = 3
+
 // verifyExtraOutput checks a composite built from the per-camera videos in inputs. It
-// should be as long as its inputs: at most one frame shorter than the shortest (a filter
-// may drop the last frame at end of stream), and — when a camera was shifted in time to
+// should be as long as its inputs: at most endFrames shorter than the shortest (a filter may drop
+// the last frame, and a Mac's hardware decoder keeps the last one or two of some videos to itself:
+// 913.6 s of 913.7), and — when a camera was shifted in time to
 // line it up — up to that shift longer or shorter, since a shifted input ends earlier or
 // later than the others.
 func verifyExtraOutput(path string, inputs []string, fps float64, shiftSecs float64) error {
@@ -111,5 +114,5 @@ func verifyExtraOutput(path string, inputs []string, fps float64, shiftSecs floa
 		}
 	}
 	slack := int(math.Ceil(math.Abs(shiftSecs) * fps))
-	return checkVideo(path, lo-1-slack, hi+slack, fps)
+	return checkVideo(path, lo-endFrames-slack, hi+slack, fps)
 }

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -28,12 +29,13 @@ Usage:
   comma-sync gpu [--json]           Report which video encoder will be used, and why (JSON: the NVIDIA cards)
   comma-sync list [--json]          List drives on this computer + still on the comma
   comma-sync sync [--json]          Download new drives and stitch them
-  comma-sync restitch <route> [--json]   Re-stitch one drive (re-downloads if needed)
+  comma-sync restitch <route> [--json]   Make the videos one drive lacks (re-downloads if needed)
   comma-sync download <route> [--json]   Download one drive's chunks only (no stitch)
   comma-sync batch <route...> [--json]   Process several drives (all transfers, then stitches)
   comma-sync space <folder...>      Room left on the drives these folders are on (JSON)
   comma-sync pictures <folder> <route>=<name>  Save a small still of a drive that is still on the comma
   comma-sync tripmap <drive folder> Draw a drive's map from its GPS track, print where it is (JSON)
+  comma-sync viewer                 Show drives: videos and map, at an address on this computer only
   comma-sync update-check [--json]  Check GitHub for a newer release
   comma-sync version
 
@@ -48,6 +50,7 @@ func fail(err error) {
 	flushEvents() // don't exit on top of queued output
 	fmt.Fprintln(os.Stderr, "!! "+err.Error())
 	removeTempDir()
+	stopWork()
 	if errors.Is(err, errBusy) {
 		os.Exit(exitBusy)
 	}
@@ -55,8 +58,8 @@ func fail(err error) {
 }
 
 // skipSynced (--skip-synced) makes `batch` pass over drives already recorded as synced,
-// so "Download All" never re-renders finished work. Without it a batch re-stitches what
-// it is given, which is what Re-stitch means.
+// so "Download All" doesn't even look at finished work. Without it a batch goes through each drive
+// it is given and makes what isn't there yet, which is what Re-stitch means.
 var skipSynced bool
 
 // prepareWork runs before any command that downloads or stitches: it refuses to start
@@ -71,11 +74,23 @@ func prepareWork() {
 	if err := lockFolders(); err != nil {
 		fail(err)
 	}
+	clearWork() // from a run that was killed
 	handleStop()
 	// A download makes a lot of short-lived memory. Clearing it up less often takes a third off
 	// the processor's work, for about 10 MB more memory.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
+	}
+}
+
+// stopping: a stop was asked for, and this process is about to end.
+var stopping atomic.Bool
+
+// orEnd doesn't come back once a stop was asked for. A video whose ffmpeg was ended for that hasn't
+// failed, and the next one isn't begun: handleStop ends the process in a moment.
+func orEnd() {
+	if stopping.Load() {
+		select {}
 	}
 }
 
@@ -103,7 +118,10 @@ func handleStop() {
 	}
 	go func() {
 		<-ch
+		stopping.Store(true)
 		stopChildren()
+		stopWork()
+		stopChildren() // one that was begun in that very moment
 		emit(ProgressEvent{Type: "log", Message: "==> Stopped. Finished files are kept; the next run picks up the rest."})
 		flushEvents()
 		removeTempDir()
@@ -149,6 +167,7 @@ func main() {
 	case "sync", "batch", "download", "restitch", "maps":
 		prepareWork()
 		defer removeTempDir()
+		defer stopWork()
 	}
 
 	switch os.Args[1] {
@@ -282,6 +301,12 @@ func main() {
 			os.Exit(2)
 		}
 		if err := cmdTripMap(positional[0]); err != nil {
+			fail(err)
+		}
+
+	case "viewer":
+		handleStop()
+		if err := cmdViewer(); err != nil {
 			fail(err)
 		}
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,45 @@ type extra struct {
 	name   string  // for people, in progress and errors
 	cost   float64 // how long a second of driving takes, compared with the vertical one (measured on a Mac)
 	render func(ctx context.Context, outdir, stamp, suffix string, pg *progressGroup) error
+	cams   []string // whose videos it is made from, those that there are
+}
+
+// there says that nothing has to be made of this extra video for a drive, and why: it is up to date, or
+// the drive doesn't have the cameras for it. By the same rules as what makes it.
+func (x extra) there(outdir, stamp string) (why string, yes bool) {
+	at := func(label string) string { return filepath.Join(outdir, stamp+"__"+label+".mp4") }
+	var inputs []string
+	for _, c := range x.cams {
+		if mp4OK(at(c)) {
+			inputs = append(inputs, at(c))
+		}
+	}
+	fresh := false
+	switch x.kind {
+	case "combined":
+		roles := combinedRoles(outdir, stamp, "")
+		if len(roles) < 2 {
+			return "needs two cameras", true
+		}
+		_, fresh = combinedThere(outdir, stamp, strings.Join(roles, ","), inputs)
+	case "vertical":
+		if !mp4OK(at("wide")) || !mp4OK(at("driver")) {
+			return "needs the wide and driver cameras", true
+		}
+		_, fresh = verticalThere(outdir, stamp, verticalDriverPos(), inputs)
+	case "360":
+		v, q := vrChoice()
+		if len(inputs) < len(v.cams) {
+			return "needs " + strings.Join(v.cams, " + "), true
+		}
+		if w, h := v.size(q); q.hevc && hevcEncoder(w, h) == nil {
+			q = vrQualityFor("standard")
+		}
+		_, h := v.size(q)
+		out := at(v.label)
+		fresh = mp4OK(out) && outputFresh(out, inputs) && videoHeight(out) >= h
+	}
+	return "there already", fresh
 }
 
 // wantedExtras is what is switched on, read through get so that a run can also look at
@@ -37,21 +77,21 @@ func wantedExtras(get func(string) string) []extra {
 			roles = append(roles, t)
 		}
 		out = append(out, extra{"combined", "combined " + strings.Join(roles, ","),
-			"combined (" + strings.Join(roles, ", ") + ")", "combined video", 1.07, combineVideo})
+			"combined (" + strings.Join(roles, ", ") + ")", "combined video", 1.07, combineVideo, roles})
 	}
 	if get("WITH_360") == "1" {
 		v, q := vrViewFor(get("VR_VIEW")), vrQualityFor(get("VR_QUALITY"))
 		out = append(out, extra{"360", "360 " + v.id + " " + q.id, v.what + " in " + q.id + " quality", v.name, q.cost(),
 			func(ctx context.Context, outdir, stamp, suffix string, pg *progressGroup) error {
 				return v.render(ctx, q, outdir, stamp, suffix, pg)
-			}})
+			}, v.cams})
 	}
 	if get("WITH_VERTICAL") == "1" {
 		pos := "bottom"
 		if get("VERTICAL_DRIVER_POS") == "top" {
 			pos = "top"
 		}
-		out = append(out, extra{"vertical", "vertical " + pos, "vertical (driver cam " + pos + ")", "vertical video", 1, verticalVideo})
+		out = append(out, extra{"vertical", "vertical " + pos, "vertical (driver cam " + pos + ")", "vertical video", 1, verticalVideo, knownCamLabels[:]})
 	}
 	return out
 }
@@ -131,6 +171,8 @@ func renderExtras(todo []extra, outdir, stamp, suffix string, putOff func(next p
 	one := func(i int) {
 		x := todo[i]
 		if result[i] = ctx[i].Err(); result[i] == nil {
+			for sameOnItsWay(outdir, x.name) && waitSent(ctx[i]) { // in another arrangement: it takes the next free name
+			}
 			t := stepTimer("the " + x.name)
 			result[i] = x.render(ctx[i], outdir, stamp, suffix, pg)
 			t()

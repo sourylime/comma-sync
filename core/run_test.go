@@ -25,7 +25,7 @@ func clearLive(t *testing.T, env ...string) {
 }
 
 // walk plays a run through without doing any of its work, and returns the steps in order:
-// d for a download, s for a stitch, x for extra videos. at switches settings before a step.
+// d for a download, s for a stitch, m for a map (M for the older maps), x for extra videos. at switches settings before a step.
 func walk(w *syncRun, at map[int]string) string {
 	var out []string
 	for n := 0; n < 100; n++ {
@@ -41,9 +41,17 @@ func walk(w *syncRun, at map[int]string) string {
 			out = append(out, "d"+r)
 		case stepStitch:
 			r := pop(&w.toStitch)
-			w.last = &drive{stitched: stitched{route: r}, tried: map[string]bool{}}
+			w.last = &drive{stitched: stitched{route: r}, mapped: !withTrips(), tried: map[string]bool{}}
 			w.drives = append(w.drives, w.last)
 			out = append(out, "s"+r)
+		case stepMaps:
+			if d == nil {
+				w.mend = nil
+				out = append(out, "M")
+				continue
+			}
+			d.mapped = true
+			out = append(out, "m"+d.route)
 		case stepExtras:
 			for _, x := range todo {
 				d.tried[x.kind] = true
@@ -80,10 +88,22 @@ func TestRunOrder(t *testing.T) {
 		{"an extra switched on late", []string{"EXTRAS_LAST=0"}, map[int]string{5: `{"WITH_VERTICAL":"1"}`}, "d1 d2 d3 s1 s2 x2 s3 x3 x1"},
 		{"a second extra switched on at the end", []string{"WITH_360=1"}, map[int]string{8: `{"WITH_COMBINED":"1"}`}, "d1 d2 d3 s1 s2 s3 x1 x2 x1 x2 x3 x3"},
 		{"extras switched off", []string{"WITH_360=1"}, map[int]string{7: `{"WITH_360":"0"}`}, "d1 d2 d3 s1 s2 s3 x1"},
+
+		{"maps before the extras", []string{"WITH_360=1", "WITH_TRIPS=1"}, nil, "d1 d2 d3 s1 s2 s3 m1 m2 m3 M x1 x2 x3"},
+		{"maps and no extras", []string{"WITH_TRIPS=1"}, nil, "d1 d2 d3 s1 s2 s3 m1 m2 m3 M"},
+		{"maps, extras right away", []string{"WITH_360=1", "WITH_TRIPS=1", "EXTRAS_LAST=0"}, nil, "d1 d2 d3 s1 m1 x1 s2 m2 x2 s3 m3 x3 M"},
+		{"maps per drive", []string{"WITH_360=1", "WITH_TRIPS=1", "SYNC_ORDER=per-drive"}, nil, "d1 s1 m1 d2 s2 m2 d3 s3 m3 M x1 x2 x3"},
+		{"maps per drive, extras right away", []string{"WITH_360=1", "WITH_TRIPS=1", "SYNC_ORDER=per-drive", "EXTRAS_LAST=0"}, nil, "d1 s1 m1 x1 d2 s2 m2 x2 d3 s3 m3 x3 M"},
+		{"maps, switched to download first", []string{"WITH_TRIPS=1", "SYNC_ORDER=per-drive"}, map[int]string{2: allFirst}, "d1 s1 d2 d3 s2 s3 m1 m2 m3 M"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("WITH_TRIPS", "")
 			clearLive(t, c.env...)
-			if got := walk(&syncRun{toDownload: []string{"1", "2", "3"}}, c.at); got != c.want {
+			w := &syncRun{toDownload: []string{"1", "2", "3"}}
+			if withTrips() {
+				w.mend = func() {}
+			}
+			if got := walk(w, c.at); got != c.want {
 				t.Errorf("got  %s\nwant %s", got, c.want)
 			}
 		})

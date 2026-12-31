@@ -114,6 +114,8 @@ func mapAsk(ctx context.Context, address string) (b []byte, again bool, err erro
 	return b, false, nil
 }
 
+var errNoArea = errors.New("the map service has no map of this area")
+
 func mapCacheDir() string { return filepath.Join(cacheDir(), "maptiles") }
 
 // mapTileURL is the address the tiles are at now, with {z}, {x} and {y} in it. It changes
@@ -209,7 +211,7 @@ func fetchTiles(ids []tileID) (map[tileID]*mapTile, error) {
 		trimMapCache(dir)
 		err = context.Cause(ctx)
 		if err == nil && int(empty.Load()) == len(ids) { // even open sea isn't nothing at all
-			err = errors.New("the map service has no map of this area")
+			err = errNoArea
 		}
 		if err != nil {
 			os.Remove(filepath.Join(dir, "source.json")) // in case the tiles have moved

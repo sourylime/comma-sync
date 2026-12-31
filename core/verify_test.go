@@ -98,6 +98,13 @@ func TestVerifyExtraOutput(t *testing.T) {
 	if err := verifyExtraOutput(in99, ins, 20, 0); err != nil {
 		t.Fatalf("one frame short must be tolerated: %v", err)
 	}
+	for frames, good := range map[int]bool{97: true, 95: false} { // the end that a hardware decoder leaves out, and more than that
+		p := filepath.Join(t.TempDir(), "end.mp4")
+		makeAV(t, p, frames, "5")
+		if err := verifyExtraOutput(p, []string{in100}, 20, 0); (err == nil) != good {
+			t.Errorf("%d of 100 frames: %v", frames, err)
+		}
+	}
 	if err := verifyExtraOutput(out52, ins, 20, 0); err == nil {
 		t.Fatal("52 of 100 frames passed")
 	}

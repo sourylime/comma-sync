@@ -1,19 +1,19 @@
 import SwiftUI
 import AppKit
 
-// The index: every drive on this Mac and on the comma, in its own resizable window.
+// The Drives page: every drive on this Mac and on the comma.
 struct DrivesView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var index: DriveIndex
     @EnvironmentObject var runner: SyncRunner
     @EnvironmentObject var folders: FolderWatch
     @EnvironmentObject var thumbs: ThumbnailStore
-    @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("syncOrder") private var syncOrder = SyncOrder.oldest.rawValue
     @AppStorage("outputDir") private var outputDir = ""
     @State private var selection = Set<String>()
     // Where a Shift-click range starts: the last drive clicked without Shift.
     @State private var anchor: String? = nil
+    @State private var over: String? = nil  // the drive the mouse is on
 
     private var drives: [Drive] { index.drives }
     private var allSelected: Bool { !drives.isEmpty && selection.count == drives.count }
@@ -22,7 +22,8 @@ struct DrivesView: View {
         let gb = Double(kb) / 1024 / 1024
         return gb >= 1 ? String(format: "%.1f GB", gb) : String(format: "%.0f MB", Double(kb) / 1024)
     }
-    private var atRisk: [Drive] { drives.filter { $0.atRisk } }
+    private var atRisk: [Drive] { drives.filter(isAtRisk) }
+    private func isAtRisk(_ d: Drive) -> Bool { index.commaAnswered && d.atRisk }
     private var downloadable: [Drive] { drives.filter { $0.onDevice && !$0.alreadySynced } }
 
     var body: some View {
@@ -37,7 +38,7 @@ struct DrivesView: View {
                     Spacer()
                 }
             }
-            if let c = index.comma { storageLine(c) }
+            if index.commaAnswered, let c = index.comma { storageLine(c) }
             if !atRisk.isEmpty && !runner.isRunning {
                 Label("\(atRisk.count) drive\(atRisk.count == 1 ? "" : "s") not synced yet will be deleted by the comma soon to make room — it's nearly full.\(atRiskHint)",
                       systemImage: "exclamationmark.triangle.fill")
@@ -91,16 +92,10 @@ struct DrivesView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 720, idealWidth: 800, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
-        .onAppear { model.drivesOpened() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: index.drives) { _, ds in
             // A drive that vanished in a refresh can't stay selected.
             selection.formIntersection(Set(ds.map { $0.route }))
-        }
-        .sheet(isPresented: Binding(get: { model.orderCandidates != nil },
-                                    set: { if !$0 { model.orderCandidates = nil } })) {
-            OrderSheet(drives: model.orderCandidates ?? [])
-                .environmentObject(model)
         }
     }
 
@@ -114,7 +109,7 @@ struct DrivesView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Indexing Results").font(.title2).bold()
+                Text("Drives").font(.title2).bold()
                 Text(headerSubtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     .help(index.commaWhy)
@@ -137,8 +132,6 @@ struct DrivesView: View {
             }
             Button { model.refreshDrives() } label: { Image(systemName: "arrow.clockwise") }
                 .help(index.loading ? "Start the scan again" : "Re-scan for the comma and refresh the list")
-            Button("Close Window") { dismissWindow(id: "drives") }.keyboardShortcut(.cancelAction)
-                .help("Closes this window only. Anything downloading, stitching or scanning carries on.")
         }
     }
 
@@ -205,11 +198,13 @@ struct DrivesView: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(runner.driveCounter.isEmpty
-                     ? "\(runner.tallyText) — you can close this and come back."
-                     : "\(runner.driveCounter) · \(runner.tallyText) — you can close this and come back.")
+                     ? "\(runner.tallyText)"
+                     : "\(runner.driveCounter) · \(runner.tallyText)")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(role: .destructive) { runner.cancel() } label: { Text("Stop") }
+                Button(role: .destructive) { runner.cancel() } label: { Text(runner.cancelled ? "Stopping…" : "Stop") }
+                    .disabled(runner.cancelled)
+                    .help(runner.cancelled ? "It finishes the step it can't leave halfway, and then stops." : "Stops the run. Finished files are kept.")
             }
         } else {
             if let why = folders.blockReason {
@@ -271,9 +266,9 @@ struct DrivesView: View {
         let sel = drives.filter { selection.contains($0.route) }
         let toDownload = sel.filter { $0.onDevice && !$0.alreadySynced }.count
         if toDownload > 0 && toDownload < sel.count {
-            return "Downloads \(toDownload) of the selected drives from the comma and re-stitches the other \(sel.count - toDownload), which are already here, in the sync order."
+            return "Downloads \(toDownload) of the selected drives from the comma and makes what the other \(sel.count - toDownload), which are already here, don't have yet, in the sync order."
         }
-        return "Downloads the selected drives that are still on the comma and re-stitches the ones already here, in the sync order."
+        return "Downloads the selected drives that are still on the comma and makes what the ones already here don't have yet, in the sync order."
     }
 
     private var downloadEstimate: String {
@@ -310,21 +305,24 @@ struct DrivesView: View {
                         .help(iconHelp(d))
                     Text(d.stamp).font(.callout).bold()
                 }
-                Text(d.subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(d.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(d.subtitle)
             }
             Spacer()
+            if runner.isRunning && watchable(d), ExtrasMade.any(d.extras) { ExtrasMade(extras: d.extras ?? []) }  // they come in while it runs
             statusAccessory(d)
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(
             !runner.isRunning && selection.contains(d.route)
                 ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(d.atRisk ? Color.orange.opacity(0.6) : .clear))
-        // Clicking anywhere on the row selects it, like a Finder list. The row's own
-        // buttons (Download, Show in Finder, Maps) still do their own thing.
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(isAtRisk(d) ? Color.orange.opacity(0.6) : .clear))
+        // Clicking anywhere on the row selects it, like a Finder list. The row's own buttons
+        // (Play, Download, Show in Finder, Maps) still do their own thing.
         .contentShape(Rectangle())
+        .onHover { over = $0 ? d.route : over == d.route ? nil : over }
         .onTapGesture { if !runner.isRunning { click(d.route, circle: false) } }
         .contextMenu {
+            if watchable(d) { Button("Watch") { watch(d) } }
             Button("Show in Finder") { model.revealDrive(d) }
             if d.trip != nil {
                 Button("Open Trip Map") { model.openTripMap(d) }
@@ -343,9 +341,18 @@ struct DrivesView: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .frame(width: 64, height: 40)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.1)))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .frame(width: 80, height: 50)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.1)))
+        .overlay {
+            if over == d.route && watchable(d) {
+                Button { watch(d) } label: {
+                    Image(systemName: "play.circle.fill").font(.system(size: 28)).symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.6)).contentShape(Circle())
+                }
+                .buttonStyle(.plain).help("Watch this drive").accessibilityLabel("Watch")
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 
     @ViewBuilder
@@ -390,7 +397,7 @@ struct DrivesView: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Last attempt failed")
                 } else {
                     HStack(spacing: 5) {
-                        if d.atRisk { badge("at risk", tint: .orange).help("The comma will delete this drive soon to make room, and it isn't synced yet") }
+                        if isAtRisk(d) { badge("at risk", tint: .orange).help("The comma will delete this drive soon to make room, and it isn't synced yet") }
                         badge(d.stitchedOnly ? "videos only" : (d.onDevice ? "on comma" : "on Mac"))
                             .help(d.stitchedOnly ? "Raw chunks are gone — rebuild new outputs (combined, 360/180, vertical, trip map) from what is in its folder" : "")
                         if d.alreadySynced && !d.stitchedOnly {
@@ -398,15 +405,17 @@ struct DrivesView: View {
                         }
                     }
                 }
+                if watchable(d), ExtrasMade.any(d.extras) { ExtrasMade(extras: d.extras ?? []) }
                 if d.trip != nil {
                     Button { model.openTripMap(d) } label: { Image(systemName: "map") }
-                        .buttonStyle(.borderless).help("Open the map of this drive (the .pdf next to its videos)")
+                        .buttonStyle(.borderless).help("Open the map of this drive (the .pdf next to its videos)").frame(width: 20)
                 }
                 if d.alreadySynced || d.stitchedOnly {
                     Button { model.revealDrive(d) } label: { Image(systemName: "folder") }
                         .buttonStyle(.borderless).help("Show this drive's videos in Finder")
                 }
-                Button(buttonTitle(d)) { model.startBatch([d.route]) }
+                Button { model.startBatch([d.route]) } label: { Text(buttonTitle(d)).frame(minWidth: 62) }.fixedSize()  // as wide in every row, so the icons end at the same place
+                    .help(buttonTitle(d) == "Download" ? "" : "Makes the extra videos and maps that are switched on and that this drive doesn't have yet. Good ones are kept.")
             }
         }
     }
@@ -420,6 +429,7 @@ struct DrivesView: View {
     private func badge(_ text: String, tint: Color? = nil) -> some View {
         Text(text)
             .font(.caption2)
+            .lineLimit(1).fixedSize()
             .foregroundStyle(tint ?? .primary)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(Capsule().fill(tint?.opacity(0.15) ?? Color(nsColor: .quaternaryLabelColor)))
@@ -431,6 +441,14 @@ struct DrivesView: View {
     private func buttonTitle(_ d: Drive) -> String {
         if d.stitchedOnly { return "Rebuild" }
         return (runner.doneRoutes.contains(d.route) || !d.onDevice || d.alreadySynced) ? "Re-stitch" : "Download"
+    }
+    // Its videos are here. In a run that is under way that can be sooner than the list knows.
+    private func watchable(_ d: Drive) -> Bool {
+        d.alreadySynced || d.stitchedOnly || runner.readyRoutes.contains(d.route) || runner.doneRoutes.contains(d.route)
+    }
+    private func watch(_ d: Drive) {
+        model.viewer.show(d)
+        model.page = .viewer
     }
     // Finder-style selection. Click: just this drive. ⌘-click (or its circle): add or
     // remove it. Shift-click: every drive from the last one clicked to this one, added to
@@ -453,6 +471,55 @@ struct DrivesView: View {
     private func toggleAll() {
         if allSelected { selection.removeAll() } else { selection = Set(drives.map { $0.route }) }
         anchor = nil
+    }
+}
+
+// Which extra videos a drive has: vertical, combined and 360/180, each drawn as it is laid out,
+// close together on the right. One it doesn't have leaves no gap.
+private struct ExtrasMade: View {
+    let extras: [String]
+
+    var body: some View {
+        HStack(spacing: 7) {
+            place(extras.contains("vertical"), 12, "Has a vertical video") { Layout(size: CGSize(width: 10, height: 15), lower: 1) }
+            place(extras.contains("combined"), 16, "Has a combined video") { Layout(size: CGSize(width: 15, height: 14), lower: 2) }
+            let round = extras.filter(Self.isRound)
+            place(!round.isEmpty, nil, "Has a " + round.map(Self.name).joined(separator: " and a ") + " video") {
+                Text(round.contains { $0.hasPrefix("vr360") } ? "360°" : "180°").font(.system(size: 11, weight: .semibold)).fixedSize()
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    static func any(_ extras: [String]?) -> Bool { (extras ?? []).contains { $0 == "vertical" || $0 == "combined" || isRound($0) } }
+    private static func isRound(_ kind: String) -> Bool { kind.hasPrefix("vr360") || kind.hasSuffix("_180") }
+
+    private static func name(_ kind: String) -> String {
+        ["driver_180": "180° driver", "wide_180": "180° wide", "wide_road_180": "180° wide and road"][kind] ?? "360°"
+    }
+
+    @ViewBuilder private func place(_ has: Bool, _ width: CGFloat?, _ help: String, @ViewBuilder _ mark: () -> some View) -> some View {
+        if has {
+            mark().frame(width: width, height: 18).contentShape(Rectangle()).help(help).accessibilityElement(children: .ignore).accessibilityLabel(help)
+        }
+    }
+
+    // One picture above, and one or two below it.
+    private struct Layout: View {
+        let size: CGSize
+        let lower: Int
+        var body: some View {
+            let line = size.height * (lower == 1 ? 0.5 : 0.6)
+            ZStack {
+                RoundedRectangle(cornerRadius: 2).strokeBorder(lineWidth: 1.3)
+                Path { p in
+                    p.move(to: CGPoint(x: 0.6, y: line)); p.addLine(to: CGPoint(x: size.width - 0.6, y: line))
+                    if lower == 2 { p.move(to: CGPoint(x: size.width / 2, y: line)); p.addLine(to: CGPoint(x: size.width / 2, y: size.height - 0.6)) }
+                }
+                .stroke(lineWidth: 1.2)
+            }
+            .frame(width: size.width, height: size.height)
+        }
     }
 }
 
@@ -491,7 +558,7 @@ struct OrderSheet: View {
                             Text(d.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if d.atRisk {
+                        if d.atRisk && model.index.commaAnswered {
                             Text("at risk").font(.caption2).foregroundStyle(.orange)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Capsule().fill(Color.orange.opacity(0.15)))

@@ -3,9 +3,9 @@ import SwiftUI
 // What a run is doing now, in the words the main window shows.
 struct RunStep: Equatable {
     enum Kind: Int, CaseIterable {
-        case download, stitch, extras, maps
-        var title: String { ["Download", "Stitch", "Extras", "Maps"][rawValue] }
-        var icon: String { ["arrow.down", "film", "sparkles", "map"][rawValue] }
+        case download, stitch, maps, extras  // in the order they come in
+        var title: String { ["Download", "Stitch", "Maps", "Extras"][rawValue] }
+        var icon: String { ["arrow.down", "film", "map", "sparkles"][rawValue] }
     }
     var kind = Kind.download
     var title = "Starting"
@@ -14,6 +14,7 @@ struct RunStep: Equatable {
     var drive = ""                  // which one
     var figures: [String] = []      // "18.4 MB/s", "4.2 of 9.8 GB", "about 6 min left"
     var note = ""                   // "3 ready to watch"
+    var side: [SideWork] = []       // what goes on at the same time
     var plan: [Kind] = [.download, .stitch]  // the steps this run has
 
     var percent: String? { progress.map { "\(Int($0 * 100))%" } }
@@ -28,7 +29,7 @@ extension SyncRunner {
         s.title = cancelled ? "Stopping…" : stepTitle.isEmpty ? "Starting" : stepTitle
         s.progress = progress
         if batchTotal > 0, driveIndex > 0 {
-            s.counter = (drivePhase == "extras" ? "Extra video" : drivePhase == "maps" ? "Map" : "Drive") + " \(driveIndex) of \(batchTotal)"
+            s.counter = "\(countedWord) \(driveIndex) of \(batchTotal)"
         }
         if let r = currentRoute { s.drive = stampText(drives.first { $0.route == r }?.stamp ?? r) }
         if transferring {
@@ -38,6 +39,7 @@ extension SyncRunner {
         if !stepDetail.isEmpty { s.figures.append(stepDetail) }
         let ready = readyRoutes.union(doneRoutes).count
         if kind == .extras && ready > 0 { s.note = "\(ready) drive\(ready == 1 ? " is" : "s are") ready to watch" }
+        s.side = side
         s.plan = plan
         return s
     }
@@ -46,7 +48,7 @@ extension SyncRunner {
         if runArgs.first == "maps" { return [.maps] }
         var p: [RunStep.Kind] = [.download, .stitch]
         if ["WITH_COMBINED", "WITH_360", "WITH_VERTICAL"].contains(where: { env[$0] == "1" }) || kind == .extras { p.append(.extras) }
-        if env["WITH_TRIPS"] == "1" || kind == .maps { p.append(.maps) }
+        if env["WITH_TRIPS"] == "1" || kind == .maps { p.insert(.maps, at: 2) }
         return p
     }
 }
@@ -83,6 +85,24 @@ struct ProgressPanel: View {
             }
             bar
             line((step.figures + [step.note]).filter { !$0.isEmpty }.joined(separator: "  ·  "), .regular).foregroundStyle(.secondary)
+            ForEach(step.side) { w in
+                VStack(alignment: .leading, spacing: 5 * scale) {
+                    HStack(spacing: 8 * scale) {
+                        Text("At the same time: " + w.text.prefix(1).lowercased() + w.text.dropFirst()).font(size(13, .medium)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                        Spacer(minLength: 0)
+                        Text("\(Int(w.share * 100))%" + (w.rate.map { String(format: "  ·  %.1f MB/s", $0) } ?? "")).font(size(13, .semibold)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                    }
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.12))
+                            Capsule().fill(Color.accentColor.opacity(0.65)).frame(width: max(6 * scale, g.size.width * min(1, w.share)))
+                                .animation(.easeOut(duration: 0.3), value: w.share)
+                        }
+                        .clipShape(Capsule())
+                    }
+                    .frame(height: 6 * scale)
+                }
+            }
         }
         .padding(.horizontal, 14 * scale).padding(.vertical, 12 * scale)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -95,9 +96,21 @@ func qlogBytes(path string) ([]byte, error) {
 // qlogMost is more than a minute's log ever unpacks to; a damaged one could claim anything.
 const qlogMost = 256 << 20
 
-// tripFromLog walks a stream of Cap'n Proto messages and returns the GPS fixes in it, and how
-// the car moved.
+// tripFromLog returns the GPS fixes in a log, and how the car moved.
 func tripFromLog(b []byte) (pts []gpsPoint, ms []motion) {
+	eachEvent(b, func(seg []byte) bool {
+		if p, ok := gpsFromEvent(seg); ok {
+			pts = append(pts, p)
+		} else if m, ok := motionFromEvent(seg); ok {
+			ms = append(ms, m)
+		}
+		return true
+	})
+	return pts, ms
+}
+
+// eachEvent walks a stream of Cap'n Proto messages, until told not to go on.
+func eachEvent(b []byte, f func(seg []byte) bool) {
 	for len(b) >= 8 {
 		nseg := int(binary.LittleEndian.Uint32(b)) + 1
 		if nseg <= 0 || nseg > 512 {
@@ -122,14 +135,38 @@ func tripFromLog(b []byte) (pts []gpsPoint, ms []motion) {
 		if total > len(b) || seg0 < 8 {
 			break
 		}
-		if p, ok := gpsFromEvent(b[hdr : hdr+seg0]); ok {
-			pts = append(pts, p)
-		} else if m, ok := motionFromEvent(b[hdr : hdr+seg0]); ok {
-			ms = append(ms, m)
+		if !f(b[hdr : hdr+seg0]) {
+			return
 		}
 		b = b[total:]
 	}
-	return pts, ms
+}
+
+// The events that say which frame went into the video when: the road, driver and wide cameras'
+// EncodeIndex. All three begin within a thirtieth of a second.
+var encodeEvents = map[uint16]bool{14: true, 74: true, 75: true}
+
+// filmedFrom is the segment a log is of, and when its first frame was filmed, on the log's clock.
+func filmedFrom(b []byte) (segment int, at float64, ok bool) {
+	eachEvent(b, func(seg []byte) bool {
+		ev, dw, pw, is := structAt(seg, 0)
+		if !is || dw < 2 || pw == 0 || !encodeEvents[binary.LittleEndian.Uint16(seg[ev*8+8:])] {
+			return true
+		}
+		st, sdw, _, is := structAt(seg, ev+dw)
+		if !is || sdw < 4 {
+			return true
+		}
+		d := seg[st*8:]
+		num, frame := int32(binary.LittleEndian.Uint32(d[12:])), binary.LittleEndian.Uint32(d[16:])
+		filmed, said := float64(binary.LittleEndian.Uint64(d[24:]))/1e9, float64(binary.LittleEndian.Uint64(seg[ev*8:]))/1e9
+		if num < 0 || num > 10000 || frame > 2000 || math.Abs(said-filmed) > 5 { // the layout has changed
+			return true
+		}
+		segment, at, ok = int(num), filmed-float64(frame)/20, true
+		return false
+	})
+	return segment, at, ok
 }
 
 // structAt follows the struct pointer in word w of seg; ok=false for anything else.
@@ -240,6 +277,10 @@ func makeTrip(segs []string, outdir, stamp string) {
 	if !withTrips() {
 		return
 	}
+	if tripIsCurrent(segs, outdir, stamp) {
+		return
+	}
+	defer mapStep(1, "Drawing the map") // whatever came of it: the bar mustn't stop halfway
 	mapStep(0, "Reading the GPS logs")
 	makeTrack(segs, outdir, stamp)
 	if fileExists(tripPath(outdir, stamp)) {
@@ -249,11 +290,20 @@ func makeTrip(segs []string, outdir, stamp string) {
 	}
 }
 
-// makeTrack writes the drive's GPX track from its segments' qlogs, when it isn't already
-// there and newer than the logs.
-func makeTrack(segs []string, outdir, stamp string) {
-	out := tripPath(outdir, stamp)
-	var logs []string
+// tripIsCurrent: the drive's track and maps are there, and nothing would make them better. A drive
+// that has neither a track nor logs for one has nothing to be made either.
+func tripIsCurrent(segs []string, outdir, stamp string) bool {
+	if logs := qlogsOf(segs); len(logs) > 0 && !trackIsMade(tripPath(outdir, stamp), logs) {
+		return false
+	}
+	return !fileExists(tripPath(outdir, stamp)) || len(mapsToDraw(outdir, stamp, false)) == 0
+}
+
+func trackIsMade(gpx string, logs []string) bool {
+	return outputFresh(gpx, logs) && trackIsCurrent(gpx)
+}
+
+func qlogsOf(segs []string) (logs []string) {
 	for _, s := range segs {
 		for _, n := range []string{"qlog.zst", "qlog.bz2", "qlog"} {
 			if p := filepath.Join(chunksDir(), s, n); fileExists(p) {
@@ -262,22 +312,34 @@ func makeTrack(segs []string, outdir, stamp string) {
 			}
 		}
 	}
-	if len(logs) == 0 || outputFresh(out, logs) && trackIsCurrent(out) {
+	return logs
+}
+
+// makeTrack writes the drive's GPX track from its segments' qlogs, when it isn't already
+// there and newer than the logs.
+func makeTrack(segs []string, outdir, stamp string) {
+	logs := qlogsOf(segs)
+	if len(logs) == 0 || trackIsMade(tripPath(outdir, stamp), logs) {
 		return
 	}
-	if err := trackFromLogs(logs, outdir, stamp); err != nil {
+	first := -1
+	if len(segs) > 0 {
+		first = segNum(segs[0])
+	}
+	if err := trackFromLogs(logs, first, outdir, stamp); err != nil {
 		logf("      GPS track: %v", err)
 	}
 }
 
 // trackFromLogs writes the track of a drive whose logs are these, in order. When they give none,
-// a track that is there already stays.
-func trackFromLogs(logs []string, outdir, stamp string) error {
+// a track that is there already stays. first is the segment its videos begin with, or -1.
+func trackFromLogs(logs []string, first int, outdir, stamp string) error {
 	out := tripPath(outdir, stamp)
 	var pts []gpsPoint
 	var ms []motion
 	var bad int
 	var why error
+	filmed := 0.0 // when the videos begin, on the logs' clock
 	for i, l := range logs {
 		mapStep(0.4*float64(i)/float64(len(logs)), "Reading the GPS logs")
 		b, err := qlogBytes(l)
@@ -287,6 +349,9 @@ func trackFromLogs(logs []string, outdir, stamp string) error {
 		}
 		p, m := tripFromLog(b)
 		pts, ms = append(pts, p...), append(ms, m...)
+		if n, at, ok := filmedFrom(b); ok && filmed == 0 && first >= 0 && n >= first {
+			filmed = at - 60*float64(n-first)
+		}
 	}
 	if bad > 0 {
 		logf("      GPS track: %d of %d logs couldn't be read (%v)", bad, len(logs), why)
@@ -295,8 +360,12 @@ func trackFromLogs(logs []string, outdir, stamp string) error {
 	if len(pts) < 2 {
 		return errors.New("no GPS fix in this drive's logs")
 	}
+	var begins time.Time
+	if filmed != 0 {
+		begins = time.UnixMilli(int64((filmed + clockAhead(pts)) * 1000))
+	}
 	pts = fillEnds(pts, ms)
-	if err := writeGPX(out, stamp, pts); err != nil {
+	if err := writeTrack(out, stamp, pts, begins); err != nil {
 		return fmt.Errorf("it couldn't be written: %w", err)
 	}
 	s := summarize(pts, filepath.Base(out))
@@ -304,19 +373,58 @@ func trackFromLogs(logs []string, outdir, stamp string) error {
 	return nil
 }
 
-// trackMaker is written into each track. One without the number is from before the start and the
-// end were right, and is made again when its logs are at hand.
-const trackMaker = "Comma Sync, track 2"
+// clockAhead is how far the time of day is ahead of the logs' clock, in seconds.
+func clockAhead(pts []gpsPoint) float64 {
+	var ds []float64
+	for _, p := range pts {
+		if !p.worked {
+			ds = append(ds, float64(p.t)/1000-p.mono)
+		}
+	}
+	slices.Sort(ds)
+	return ds[len(ds)/2]
+}
 
-func trackIsCurrent(gpx string) bool {
+// trackMaker is written into each track. One without a number is from before the start and the end
+// were right, and before 3 it doesn't say when the videos begin. Those are made again when their logs
+// are at hand.
+const trackMaker = "Comma Sync, track 3"
+
+func trackIsCurrent(gpx string) bool { return trackVersion(gpx) >= 3 }
+
+func trackVersion(gpx string) int {
 	f, err := os.Open(gpx)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer f.Close()
 	b := make([]byte, 200)
 	n, _ := io.ReadFull(f, b)
-	return bytes.Contains(b[:n], []byte(`"`+trackMaker+`"`))
+	_, v, _ := strings.Cut(string(b[:n]), `creator="Comma Sync, track `)
+	v, _, _ = strings.Cut(v, `"`)
+	num, _ := strconv.Atoi(v)
+	return num
+}
+
+const videoStartTag = "videoStart"
+
+// videoStart is when the drive's videos begin, as its track says, in unix milliseconds; 0 if it doesn't.
+func videoStart(gpx string) int64 {
+	f, err := os.Open(gpx)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	b := make([]byte, 1000)
+	n, _ := io.ReadFull(f, b)
+	_, v, _ := strings.Cut(string(b[:n]), "<"+videoStartTag+" ")
+	_, v, _ = strings.Cut(v, ">")
+	v, _, _ = strings.Cut(v, "<")
+	at, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return 0
+	}
+	return at.UnixMilli()
 }
 
 func fileExists(p string) bool {
@@ -324,11 +432,19 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-func writeGPX(out, name string, pts []gpsPoint) error {
+func writeGPX(out, name string, pts []gpsPoint) error { return writeTrack(out, name, pts, time.Time{}) }
+
+// writeTrack writes the track, and when the videos begin if that's known: the comma films before the
+// GPS knows where it is, and the viewer shows the two together.
+func writeTrack(out, name string, pts []gpsPoint, begins time.Time) error {
 	var b bytes.Buffer
 	b.WriteString(xml.Header)
 	b.WriteString(`<gpx version="1.1" creator="` + trackMaker + `" xmlns="http://www.topografix.com/GPX/1/1">` + "\n")
-	fmt.Fprintf(&b, "<trk><name>%s</name><trkseg>\n", xmlEscape(name))
+	fmt.Fprintf(&b, "<trk><name>%s</name>", xmlEscape(name))
+	if !begins.IsZero() {
+		fmt.Fprintf(&b, `<extensions><%s xmlns="https://github.com/%s">%s</%[1]s></extensions>`, videoStartTag, defaultRepo, begins.UTC().Format(time.RFC3339Nano))
+	}
+	b.WriteString("<trkseg>\n")
 	for _, p := range pts {
 		fmt.Fprintf(&b, `<trkpt lat="%.7f" lon="%.7f"><ele>%.1f</ele><time>%s</time></trkpt>`+"\n",
 			p.lat, p.lon, p.alt, time.UnixMilli(p.t).UTC().Format(time.RFC3339Nano))

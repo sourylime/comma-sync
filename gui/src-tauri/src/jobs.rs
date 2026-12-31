@@ -71,6 +71,17 @@ pub struct Opts {
     nvidia_card: String,
 }
 
+impl Opts {
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
+    /// What the viewer depends on: with any of it changed, another one is needed.
+    pub fn viewer_key(&self) -> String {
+        [&self.output, &self.chunks, &self.map_style, &self.nvidia_card, &self.map_streets.to_string()].map(String::as_str).join("\n")
+    }
+}
+
 /// Locate the core binary: $COMMA_SYNC_BIN, then next to this app, then PATH.
 fn core_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("COMMA_SYNC_BIN") {
@@ -98,7 +109,7 @@ fn comma_at(cmd: &mut Command, address: &str) {
     }
 }
 
-fn core_with(opts: &Opts, args: &[&str]) -> Command {
+pub fn core_with(opts: &Opts, args: &[&str]) -> Command {
     let flag = |on: bool| if on { "1" } else { "0" };
     let mut cmd = core(args);
     cmd.env("ROOT", &opts.output);
@@ -286,7 +297,7 @@ fn log_text(line: &str) -> Option<String> {
     };
     let msg = ev["message"].as_str().filter(|m| !m.is_empty())?;
     match ev["type"].as_str()? {
-        "progress" | "link" | "routedone" => None,
+        "progress" | "side" | "link" | "routedone" | "extra" => None,
         "drive" => Some(format!("==> {msg}")),
         "error" => Some(format!("!! {msg}")),
         _ => Some(msg.to_string()),
@@ -439,7 +450,7 @@ fn append_index_log(path: &Path, text: &str) {
 // ---- small questions -----------------------------------------------------------
 
 /// Off the main thread, which would freeze the window for as long as the answer takes.
-async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
@@ -683,6 +694,7 @@ mod tests {
     #[test]
     fn logs_words_not_progress() {
         assert_eq!(log_text(r#"{"type":"progress","percent":4,"message":"verifying"}"#), None);
+        assert_eq!(log_text(r#"{"type":"side","phase":"out","percent":4,"message":"Copying it over"}"#), None);
         assert_eq!(log_text(r#"{"type":"drive","message":"Drive 1/2"}"#).as_deref(), Some("==> Drive 1/2"));
         assert_eq!(log_text(r#"{"type":"error","message":"no"}"#).as_deref(), Some("!! no"));
         assert_eq!(log_text("not json").as_deref(), Some("not json"));

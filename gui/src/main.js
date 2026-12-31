@@ -1,15 +1,14 @@
-// The main window: folders, cameras, extra videos, and the run. It is always there (hidden
-// at most), so it also keeps track of the run for the other windows and the tray, and does
+// The Sync page: folders, cameras, extra videos, and the run. It is always there (hidden
+// at most), so it also keeps track of the run for the other pages and the tray, and does
 // what goes on by itself: automatic syncs, notifications, the update check.
 import {
-  $, ask, bind, byteText, cameras, CAMS, canMake, Channel, chunksDir, copyText, diskText, el, emit, firstRun,
-  folderProblems, get, icon, info, install, invoke, listen, live, onSetting, opts, plural, ready, reopen, say,
+  $, ask, bind, byteText, cameras, CAMS, canMake, Channel, chunksDir, copyText, dateText, diskText, el, emit, firstRun,
+  folderProblems, get, icon, info, install, invoke, listen, live, onSetting, opts, openPage, plural, ready, reopen, say,
   set, setBar, show, stampNow, VR, vrView,
 } from "./common.js";
 
 firstRun();
 const isBeta = /beta/i.test(info.name);
-show("beta", isBeta);
 
 // ---- the run -------------------------------------------------------------------
 const blank = () => ({
@@ -25,12 +24,14 @@ const blank = () => ({
   sent: null,              // the settings the core has, once it runs
   driveBytes: 0, driveTotal: 0, runBytes: 0, runTotal: 0, finishedBytes: 0,
   wifi: false, busy: "",
+  what: "", leftRecording: false, unfinished: false, // what an automatic sync has to know afterwards
+  side: {},                // what goes on at the same time: { out or in: { text, share, rate } }
 });
 let run = blank();
 let byItself = false; // the run under way is an automatic sync
 
 const counter = () => (run.total && run.index
-  ? `${{ extras: "Extra video", maps: "Map" }[run.phase] || "Drive"} ${run.index}/${run.total}` : "");
+  ? `${countedWord()} ${run.index}/${run.total}` : "");
 // While everything downloads first nothing is stitched yet, so "0 done" would read as stuck.
 function tally() {
   if (run.phase === "download") return `${run.transferred.size} transferred`;
@@ -55,11 +56,11 @@ function transferSummary() {
   return `${byteText(done)} of ${byteText(total)}${whole ? "" : " (this drive)"} · ${etaText((total - done) / (run.rate * 1e6))}`;
 }
 
-async function start(args, routes = [], auto = false) {
-  if (run.running || updating) return;
+function begin(args, routes, auto) {
   run = blank();
   if (args[0] === "maps") { run.phase = run.kind = "maps"; run.mapsOnly = true; }
   byItself = auto;
+  run.what = args[0];
   run.running = true;
   run.routes = routes;
   run.total = routes.length;
@@ -69,9 +70,13 @@ async function start(args, routes = [], auto = false) {
   log("", true);
   startBatteryWatch();
   draw(true);
+}
+async function start(args, routes = [], auto = false) {
+  if (run.running || updating) return;
+  begin(args, routes, auto);
   const has = live(run.cams);
   try {
-    await invoke("start_job", { opts: opts(), args, when: stampNow() });
+    await invoke("start_job", { opts: opts(), args, when: stampNow(), about: { args, routes, auto, cams: run.cams, audio: run.audio, sent: has } });
     run.sent = has;
     switchLive(); // whatever was switched in the meantime
   } catch (e) {
@@ -79,6 +84,14 @@ async function start(args, routes = [], auto = false) {
     ended(null);
   }
 }
+
+// In the web app the run belongs to the computer. Another device started this one, or it went on
+// while this page was asleep; what it has said so far follows as if it were happening now.
+listen("run-adopt", ({ payload: { args, routes, auto, cams, audio, sent } }) => {
+  begin(args, routes || [], auto);
+  Object.assign(run, { cams, audio, sent });
+  draw(true);
+});
 
 // Passes on what was switched since the run started. The core takes it up at the next step.
 function switchLive() {
@@ -115,12 +128,14 @@ async function ended(code) {
   log(run.stopping ? "— stopped —" : "— all done —");
   stopBatteryWatch();
   if (!run.stopping && !run.busy) notifyFinished();
+  if (code !== 0 || [...run.failed].some((r) => !run.done.has(r))) run.unfinished = true;
+  if (run.what === "sync") afterSync();
   draw(true);
   emit("run-ended");
   checkFolders();
   checkSpace();
   if (run.busy && !byItself) {
-    await invoke("show_main_window");
+    await openPage("sync");
     say("Already syncing", run.busy);
   }
 }
@@ -147,7 +162,9 @@ function apply(ev) {
     case "progress":
       now = false;
       run.progress = ev.phase === "stitch" ? null : (ev.percent || 0) / 100;
-      if (ev.phase === "stitch" || ev.phase === "analyze" || ev.phase === "render") {
+      if (ev.phase === "check") { // there may be nothing to do: the steps stay as they are
+        Object.assign(run, { rate: 0, progress: null, status: ev.message + "…", title: ev.message, detail: "" });
+      } else if (ev.phase === "stitch" || ev.phase === "analyze" || ev.phase === "render") {
         run.rate = 0;
         run.status = ev.phase === "stitch" ? "Stitching video…"
           : ev.phase === "analyze" ? (ev.message || "Analyzing") + "…"
@@ -202,6 +219,11 @@ function apply(ev) {
       if (PHASES[run.phase]) Object.assign(run, { kind: run.phase, title: PHASES[run.phase], detail: "" });
       if (ev.message) log("==> " + ev.message);
       break;
+    case "side":
+      if (ev.message) run.side[ev.phase] = { text: ev.message, share: (ev.percent || 0) / 100, rate: ev.rateMBps || 0 };
+      else delete run.side[ev.phase];
+      now = false;
+      break;
     case "link":
       run.wifi = ev.phase === "wifi";
       break;
@@ -209,6 +231,7 @@ function apply(ev) {
     case "done":
       if (run.kind !== "maps") run.progress = null; // maps come so quickly that the bar would only flicker
       log(ev.message);
+      if (ev.message?.includes(": still recording")) run.leftRecording = true;
       break;
     case "error":
       if (ev.message) log("!! " + ev.message);
@@ -219,6 +242,7 @@ function apply(ev) {
       // Every drive that is going to download has: the comma can be put away.
       if (ev.phase === "download" && ev.total > 0) {
         const got = ev.index || 0, left = ev.total - got;
+        if (left) run.unfinished = true;
         notify(left ? "Transfers finished" : "Transfers complete",
           `${got} of ${plural(ev.total, "drive")} downloaded` +
           (left ? ` — ${left} didn't finish and will be picked up next sync` : "") +
@@ -251,16 +275,18 @@ function draw(now = false) {
 }
 
 // The step under way in a few words, and what else there is to say about it.
+// What the engine is counting. Extra videos that come right after their drive aren't counted by themselves.
+const countedWord = () => (run.phase === "extras" ? "Extra video" : run.phase === "maps" && run.kind === "maps" ? "Map" : "Drive");
 const PHASES = { download: "Downloading", stitch: "Stitching the videos", extras: "Making the extra videos", maps: "Making the trip map" };
 function stepWords(phase, said) {
-  const same = run.kind === "extras" ? "extras" : "stitch"; // some extra videos need the footage looked at again
+  const same = ["maps", "extras"].includes(run.kind) ? "extras" : "stitch"; // some extra videos need the footage looked at again
   if (phase === "stitch") return { kind: same, title: PHASES.stitch, detail: "" };
   if (phase === "analyze") return { kind: same, title: said ? said[0].toUpperCase() + said.slice(1) : "Checking the footage", detail: "" };
   const kind = /^(individual videos|audio)/.test(said) || said.endsWith(")") ? "stitch" : "extras";
   const [, what, detail] = /^(.*?): (.*)$/.exec(said) || /^(.*) \((.*)\)$/.exec(said) || [, said || "video", ""];
   return { kind, title: "Making the " + (what === "extras" ? "extra videos" : what), detail: detail.replace("/", " of ") };
 }
-const STEPS = { download: ["Download", "arrow"], stitch: ["Stitch", "film"], extras: ["Extras", "spark"], maps: ["Maps", "map"] };
+const STEPS = { download: ["Download", "arrow"], stitch: ["Stitch", "film"], maps: ["Maps", "map"], extras: ["Extras", "spark"] }; // in the order they come in
 function stepsOfRun() {
   if (run.mapsOnly) return ["maps"];
   const has = run.sent || live(run.cams);
@@ -275,8 +301,7 @@ function driveName(route) {
     try { stamps = new Map(JSON.parse(localStorage.getItem("driveIndex")).drives.map((d) => [d.route, d.stamp])); } catch { stamps = new Map(); }
     stamps.last = route; // looked for once
   }
-  const m = /^(\d+)-(\d+)-(\d+)_(\d+)-(\d+)/.exec(stamps.get(route) || route);
-  return m ? new Date(m[1], m[2] - 1, m[3], m[4], m[5]).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : route;
+  return dateText(stamps.get(route) || route);
 }
 
 let shownSteps = "";
@@ -291,7 +316,7 @@ function drawSteps() {
     }));
     fitSteps();
   }
-  const count = run.total && run.index ? `${{ extras: "Extra video", maps: "Map" }[run.phase] || "Drive"} ${run.index} of ${run.total}` : "";
+  const count = run.total && run.index ? `${countedWord()} ${run.index} of ${run.total}` : "";
   const ready = new Set([...run.watchable, ...run.done]).size;
   $("stepTitle").textContent = run.stopping ? "Stopping…" : run.title || "Starting";
   $("percent").textContent = run.progress === null ? "" : Math.floor(run.progress * 100) + "%";
@@ -327,19 +352,40 @@ function fitSteps() {
 
 function drawRun() {
   const on = run.running;
+  drawSync();
   show("stopBtn", on);
   $("stopBtn").disabled = run.stopping;
+  $("stopBtn").lastChild.textContent = run.stopping ? "Stopping…" : "Stop";
   show("progress", on);
   if (on) {
     drawSteps();
     $("bar").classList.toggle("busy", run.progress === null);
     setBar($("bar"), run.progress ?? 0);
+    drawSide();
     show("wifiTip", run.wifi && get("wifiTip") && transferring());
   }
   drawTaskbar();
   drawTray();
   if (on !== wasOn) fit(); // the output needs more room while the bar shows
   wasOn = on;
+}
+// A smaller bar for each thing that is copied while the main work goes on.
+function drawSide() {
+  const all = ["out", "in"].filter((k) => run.side[k]), box = $("side");
+  while (box.children.length > all.length) box.lastChild.remove();
+  while (box.children.length < all.length) {
+    const d = el("div"), line = el("div", "sideline"), m = el("div", "meter");
+    line.append(el("span"), el("b"));
+    m.append(el("i"));
+    d.append(line, m);
+    box.append(d);
+  }
+  all.forEach((k, i) => {
+    const w = run.side[k], [line, meter] = box.children[i].children;
+    line.firstChild.textContent = "At the same time: " + w.text[0].toLowerCase() + w.text.slice(1);
+    line.lastChild.textContent = Math.floor(w.share * 100) + "%" + (w.rate ? ` · ${w.rate.toFixed(1)} MB/s` : "");
+    setBar(meter, w.share);
+  });
 }
 let wasOn = false;
 
@@ -352,7 +398,7 @@ function drawTaskbar() {
   invoke("taskbar", { running, percent }).catch(() => {});
 }
 
-// What the other windows show of the run.
+// What the other pages show of the run.
 function share() {
   emit("run", {
     running: run.running, stopping: run.stopping, route: run.route, progress: run.progress, rate: run.rate,
@@ -374,21 +420,17 @@ listen("do", (e) => {
 });
 
 // ---- maps to use without the internet ------------------------------------------
-// Downloaded here, as this window is always there; the Settings window shows how it goes.
+// Downloaded here, as this page is always there; the Settings page shows how it goes.
+const next = { update: 0, maps: 0 }; // when to look again for a newer version and for newer maps
 const maps = { now: "", share: null, detail: "", waiting: [], problem: "", done: 0 };
 const shareMaps = () => emit("maps", maps);
 listen("hello", shareMaps);
-// A dot on Settings… says that there are newer maps than the ones here.
-const settingsTip = $("settingsBtn").title;
-function drawMapsOld(n) {
-  $("settingsBtn").classList.toggle("news", n > 0);
-  $("settingsBtn").title = n ? `${n === 1 ? "1 map has" : `${n} maps have`} a newer version: see Maps in Settings` : settingsTip;
-}
-listen("maps-old", (e) => drawMapsOld(e.payload));
-const countOld = async () => { const a = await invoke("map_regions").catch(() => null); if (a) drawMapsOld(a.places.filter((p) => p.old).length); };
+// A dot on Settings says that there are newer maps than the ones here.
+const countOld = async () => { const a = await invoke("map_regions").catch(() => null); if (a) emit("maps-old", a.places.filter((p) => p.old).length); };
 async function checkMaps() {
   if (!get("autoUpdate")) return;
-  await invoke("map_updates").catch(() => {}); // offline: what was known before still holds
+  next.maps = Date.now() + 12 * 3600e3;
+  await invoke("map_updates").catch(() => (next.maps = Date.now() + 900e3)); // offline: what was known before still holds
   countOld();
 }
 async function getMap(id) {
@@ -443,24 +485,24 @@ function drawLog() {
 }
 
 // ---- buttons -------------------------------------------------------------------
-$("indexBtn").onclick = () => invoke("open_window", { name: "drives" });
+$("syncBtn").append(""); // its words, after the drawing
+$("syncBtn").onclick = () => syncNew();
+function drawSync() {
+  $("syncBtn").lastChild.textContent = get("syncOrder") === "choose" ? "Sync New…" : "Sync New";
+  $("syncBtn").disabled = !!updating || !!blocked();
+  show("syncBtn", !run.running);
+}
 $("stopBtn").onclick = stop;
-$("settingsBtn").onclick = () => invoke("open_window", { name: "settings" });
 $("logsBtn").onclick = () => invoke("show_logs");
 $("wifiTipOff").onclick = () => set("wifiTip", false);
-addEventListener("keydown", (e) => {
-  if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.shiftKey && e.key.toLowerCase() === "s") { e.preventDefault(); syncNew(); }
-  else if (e.key === ".") { e.preventDefault(); stop(); }
-});
 
-// "Let me choose": the drives window shows the list to put in order.
+// "Let me choose": the Drives page shows the list to put in order.
 let chooseOrder = false;
 async function syncNew() {
   if (run.running || updating) return;
   if (get("syncOrder") === "choose") {
     chooseOrder = true;
-    await invoke("open_window", { name: "drives" });
+    await openPage("drives");
     share();
   } else {
     if (!document.hasFocus()) await invoke("show_main_window"); // it may have something to ask
@@ -471,7 +513,7 @@ listen("tray", (e) => {
   if (e.payload === "sync") syncNew();
   else if (e.payload === "stop") stop();
   else if (e.payload === "footage") invoke("open_footage", { output: get("out") });
-  else invoke("open_window", { name: e.payload });
+  else openPage(e.payload);
 });
 
 // ---- folders -------------------------------------------------------------------
@@ -497,7 +539,7 @@ async function checkFolders() {
   problems = await folderProblems();
   checking = false;
   drawFolders();
-  if (was !== blocked()) { share(); checkSpace(); }
+  if (was !== blocked()) { drawSync(); share(); checkSpace(); }
 }
 async function checkSpace() {
   const paths = [get("out"), chunksDir()];
@@ -587,6 +629,7 @@ onSetting((k) => {
   else if (/^cam/.test(k) || /Cam$/.test(k)) { fixRoles(); drawOptions(); }
   else if (["audio", "clean", "combined", "with360", "vrView", "withVertical", "extrasLast"].includes(k)) drawOptions();
   else if (k === "wifiTip" || k === "taskbar") drawRun();
+  else if (k === "syncOrder") drawSync();
   else if (k === "tray") setTray();
   else if (k === "autoSync") watchForComma();
   else if (k === "theme") invoke("set_appearance", { theme: get("theme") });
@@ -613,13 +656,16 @@ let updating = null;      // how far putting it in is: { text, done } (done is 0
 let cantUpdate = isBeta;  // whether this copy can't replace itself
 if (!isBeta) invoke("update_support").then((s) => { cantUpdate = !s.kind; drawUpdate(); }, () => { cantUpdate = true; });
 
+let closed = "";          // the one whose notice was closed: it isn't shown again until the next start
 async function checkUpdate() {
   if (!get("autoUpdate") || updating) return;
-  await lookForUpdate();
+  await lookForUpdate(closed);
 }
-async function lookForUpdate() {
-  const r = await invoke("check_update").catch(() => null); // offline: try again later
-  if (r?.updateAvailable) { release = r; drawUpdate(); }
+async function lookForUpdate(but) {
+  next.update = Date.now() + 600e3; // without an answer; else later
+  const r = await invoke("check_update").catch(() => null);
+  if (r && !r.error) next.update = Date.now() + 2 * 3600e3;
+  if (r?.updateAvailable && r.tag !== but) { release = r; drawUpdate(); }
 }
 function drawUpdate() {
   const r = release, oneClick = get("oneClick") && !cantUpdate;
@@ -643,7 +689,7 @@ function drawUpdate() {
 const openRelease = () => invoke("open_url", { url: release.url }).catch((e) => log("!! " + e));
 $("updateNews").onclick = openRelease;
 $("updateGet").onclick = () => (get("oneClick") && !cantUpdate ? offerUpdate() : openRelease());
-$("updateClose").onclick = () => { release = null; drawUpdate(); };
+$("updateClose").onclick = () => { closed = release.tag; release = null; drawUpdate(); };
 
 async function offerUpdate() {
   if (!release) await lookForUpdate();
@@ -693,7 +739,11 @@ function afterUpdate() {
   $("updatedClose").onclick = () => { show("updatedBanner", false); fit(); };
   fit();
 }
-setInterval(() => { checkUpdate(); checkMaps(); }, 12 * 3600 * 1000); // for an app that is left open
+// For an app that is left open. By the clock: a timer may not count the hours the computer sleeps.
+setInterval(() => {
+  if (Date.now() >= next.update) checkUpdate();
+  if (Date.now() >= next.maps) checkMaps();
+}, 60e3);
 
 // ---- notifications and battery -------------------------------------------------
 function notify(title, body, urgent = false) {
@@ -701,6 +751,7 @@ function notify(title, body, urgent = false) {
 }
 function notifyFinished() {
   const done = run.done.size, failed = run.failed.size;
+  if (!done && !failed && byItself) return; // nobody asked, and there is nothing to say
   if (!done && !failed) { notify("Sync finished", "There were no new drives to stitch."); return; }
   notify(failed ? "Stitching finished" : "Stitching complete",
     `${plural(done, "drive")} stitched` + (failed ? `, ${failed} with problems — see the log` : "") + ".");
@@ -753,17 +804,23 @@ function drawTray() {
 // or at the first sighting after starting if the last automatic sync was over an hour ago;
 // never again and again while the comma sits on the network.
 const LOOK_EVERY = 3 * 60000, AWAY = 10 * 60000;
-const auto = { here: false, awaySince: 0, timer: null, looking: false };
+const auto = {
+  here: false, awaySince: 0, timer: null, looking: false,
+  due: 0, waiting: null, starting: false, // from when on a sync is wanted
+  tries: 0, announced: false,             // syncs in a row that didn't finish
+};
 function watchForComma() {
   clearInterval(auto.timer);
   auto.here = false;
   auto.awaySince = 0; // not seen since starting
-  if (get("autoSync")) {
+  wantSync(0);
+  if (get("autoSync") && !info.web) { // the web app's server looks by itself
     auto.timer = setInterval(lookForComma, LOOK_EVERY);
     setTimeout(lookForComma, 15000);
   }
   share();
 }
+listen("comma-here", (e) => { auto.here = e.payload; share(); });
 async function lookForComma() {
   if (!get("autoSync") || auto.looking || run.running || updating) return;
   auto.looking = true;
@@ -778,12 +835,37 @@ async function lookForComma() {
   const home = auto.awaySince ? Date.now() - auto.awaySince > AWAY : Date.now() - get("lastAutoSync") > 3600000;
   auto.awaySince = null;
   if (!home) return;
-  const b = await invoke("battery").catch(() => null);
-  if (b?.onBattery && b.percent < 20) return;
-  if (!(await ready(true)) || run.running) return;
+  Object.assign(auto, { tries: 0, announced: false });
+  wantSync(Date.now());
+  autoSyncNow();
+}
+function wantSync(when) {
+  auto.due = when;
+  clearInterval(auto.waiting);
+  auto.waiting = when ? setInterval(autoSyncNow, 15000) : null;
+}
+// Starts the sync that is wanted, or leaves it for the next turn: another one may be running, the
+// footage drive may be away, or the battery low.
+async function autoSyncNow() {
+  const may = () => get("autoSync") && auto.here && auto.due && auto.due <= Date.now() && !run.running && !updating && !blocked();
+  if (auto.starting || !may()) return;
+  auto.starting = true;
+  const b = await invoke("battery").catch(() => null), can = !(b?.onBattery && b.percent < 20) && await ready(true);
+  auto.starting = false;
+  if (!can || !may()) return;
+  wantSync(0); // before it starts: how it ends may want another
   set("lastAutoSync", Date.now());
-  notify("Comma found", "Syncing new drives automatically.");
+  if (!auto.announced) notify("Comma found", "Syncing new drives automatically.");
+  auto.announced = true;
   start(["sync"], [], true);
+}
+// How a Sync New went, whoever started it.
+function afterSync() {
+  if (!get("autoSync") || info.web) return;
+  if (run.stopping) { auto.tries = 0; wantSync(0); } // not again until the next drive
+  else if (run.leftRecording) { auto.tries = 0; wantSync(Date.now() + 135000); } // the core leaves out what was written to in the last two minutes
+  else if (run.unfinished) { if (++auto.tries < 3) wantSync(Date.now() + 600000); }
+  else auto.tries = 0;
 }
 
 // ---- go ------------------------------------------------------------------------

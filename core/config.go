@@ -154,8 +154,10 @@ func fps() string      { return envOr("FPS", "20") }
 
 // bwLimitBytesPerSec parses BWLIMIT ("3m" = 3 MB/s, "500k", bare = KB/s) to bytes/sec;
 // 0 = unlimited. Throttling lowers the comma's power draw on weak supplies.
-func bwLimitBytesPerSec() int64 {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("BWLIMIT")))
+func bwLimitBytesPerSec() int64 { return rateOf("BWLIMIT") }
+
+func rateOf(key string) int64 {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
 	if v == "" {
 		return 0
 	}

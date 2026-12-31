@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -109,7 +110,7 @@ func cmdSync() error {
 	defer keepAwake()()
 	sweepStaleTemps()
 
-	w := &syncRun{keep: true}
+	w := &syncRun{}
 	var sizes int64
 	host, port, cleanup, err := target()
 	if err != nil {
@@ -180,8 +181,8 @@ func cmdSync() error {
 	w.leftovers = func() []string {
 		return localPending(slices.Concat(w.toStitch, w.stitching), true)
 	}
+	w.mend = mendMaps
 	w.do()
-	mendMaps()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
 }
@@ -214,13 +215,20 @@ func cmdBatch(routes []string) error {
 		return fmt.Errorf("no drives given")
 	}
 
+	// What there is of these drives is learned all at once, and the comma is only looked for when there
+	// may be something to get from it: a drive of which just the finished videos are left has nothing.
+	checking()
+	stamps := loadStamps()
+	readAhead(stampsOf(routes, stamps))
 	host, port := "", 0
-	var reachErr error
-	if h, p, cl, err := target(); err == nil {
-		host, port = h, p
-		defer cl()
-	} else {
-		reachErr = err
+	reachErr := errors.New("it wasn't needed")
+	if slices.ContainsFunc(routes, func(r string) bool { return !onlyVideosLeft(r) }) {
+		if h, p, cl, err := target(); err == nil {
+			host, port, reachErr = h, p, nil
+			defer cl()
+		} else {
+			reachErr = err
+		}
 	}
 	// With --skip-synced (Download All), drives already synced with the cameras chosen
 	// now are passed over instead of being re-rendered.
@@ -228,7 +236,7 @@ func cmdBatch(routes []string) error {
 		var todo []string
 		for _, r := range routes {
 			if ledgerHas(r) {
-				logf("==> %s is already synced — skipping it (use Re-stitch to render it again)", r)
+				logf("==> %s is already synced — skipping it (Re-stitch makes the extra videos it doesn't have yet)", r)
 				emit(ProgressEvent{Type: "routedone", Route: r})
 				continue
 			}
@@ -243,7 +251,13 @@ func cmdBatch(routes []string) error {
 	}
 
 	w := &syncRun{toDownload: routes, finished: map[string]string{}}
-	w.reuse = func(r string) string { return reuseFinished(r, host, port) }
+	w.reuse = func(r string) string {
+		if onlyVideosLeft(r) {
+			return r
+		}
+		return reuseFinished(r, host, port)
+	}
+	w.complete = func(r string) bool { return host == "" && localRouteLooksComplete(r) }
 	w.download = func(r string) (bool, error) {
 		here := localRouteLooksComplete(r)
 		var checkErr error
@@ -274,13 +288,31 @@ func cmdBatch(routes []string) error {
 		return false, fmt.Errorf("download didn't finish: not on the comma and not fully downloaded here")
 	}
 	beginPlan(len(routes), 0)
-	if syncAllFirst() && len(routes) > 1 {
+	toFetch := slices.ContainsFunc(routes, func(r string) bool { return len(stitchedCameras(r)) == 0 && !w.complete(r) })
+	if syncAllFirst() && len(routes) > 1 && toFetch {
 		logf("==> Downloading all %d drives first; stitching starts after the transfers.", len(routes))
 	}
+	w.mend = mendMaps
 	w.do()
-	mendMaps()
 	emit(ProgressEvent{Type: "done", Message: "Done. Stitched drives are in: " + rootDir()})
 	return nil
+}
+
+// onlyVideosLeft: the drive goes by the name of its folder, as nothing but its finished videos is known.
+func onlyVideosLeft(route string) bool {
+	return stampDirRe.MatchString(route) && len(localSegs(route)) == 0 && len(stitchedCameras(route)) > 0
+}
+
+// stampsOf is the names of these drives' folders, of those that have one.
+func stampsOf(routes []string, stamps map[string]string) (out []string) {
+	for _, r := range routes {
+		if s := stamps[r]; s != "" {
+			out = append(out, s)
+		} else if stampDirRe.MatchString(r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // cmdDownload fetches one drive's chunks (resiliently, verified complete) WITHOUT
@@ -311,7 +343,7 @@ func cmdDownload(route string) error {
 	return nil
 }
 
-// cmdRestitch re-processes one drive. It first tries to (re)fetch from the comma to fill
+// cmdRestitch makes what a drive doesn't have yet. It first tries to (re)fetch from the comma to fill
 // any gaps — this is what lets a partially-synced drive recover instead of being stuck.
 // It refuses to stitch a drive that's still incomplete and can't be finished, rather
 // than silently producing a partial output.

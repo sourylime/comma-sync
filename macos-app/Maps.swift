@@ -55,14 +55,14 @@ final class MapStore: ObservableObject {
     }
 
     // Asks whether there are newer maps than the ones here. The list says which.
-    func check() {
+    func check(failed: (() -> Void)? = nil) {
         guard !asking, Date().timeIntervalSince(askedAt) > 600 else { return }
         asking = true
         AppModel.shared.runCore(["map-updates"], env: [:]) { [weak self] ok, _, _ in
             guard let self else { return }
             self.asking = false
             self.noAnswer = !ok  // offline, mostly: what was known before still holds
-            if ok { self.askedAt = Date() }
+            if ok { self.askedAt = Date() } else { failed?() }
             self.load()
         }
     }
@@ -157,7 +157,7 @@ struct MapSettings: View {
         Form {
             Section {
                 Toggle("Make a trip map for each drive", isOn: $withTrips)
-                Text("Saves a map of the drive that opens in Preview (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). For drives you already have, use Redo Maps in the drives window.")
+                Text("Saves a map of the drive that opens in Preview (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). For drives you already have, use Redo Maps on the Drives page.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Map style", selection: $mapStyle) {
                     Text("Light").tag("light")

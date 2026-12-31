@@ -65,8 +65,6 @@ struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var runner: SyncRunner
     @EnvironmentObject var folders: FolderWatch
-    @Environment(\.openWindow) private var openWindow
-
     @AppStorage("outputDir") private var outputDir = ""
     @AppStorage("chunksDir") private var chunksDir = ""
     @AppStorage("chunksCustom") private var chunksCustom = false
@@ -112,8 +110,7 @@ struct ContentView: View {
             .padding(14)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        .frame(minWidth: 640, maxWidth: .infinity, minHeight: 528, maxHeight: .infinity)
-        .mainToolbar()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: chosenCams) { _, cams in fixRoles(cams) }
         .onChange(of: outputDir) { _, _ in
             model.followChunks()
@@ -155,22 +152,18 @@ struct ContentView: View {
     // The buttons, how far the run is, and what it says.
     private func work(_ scale: Double) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                if runner.isRunning {
-                    Button { openWindow(id: "drives"); model.drivesOpened() } label: {
-                        Label("Index Drives", systemImage: "list.bullet.rectangle").frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.large).buttonStyle(.borderedProminent)
-                    Button(role: .destructive) { runner.cancel() } label: {
-                        Label("Stop", systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.large).buttonStyle(.borderedProminent).tint(.red)
-                } else {
-                    Button { openWindow(id: "drives"); model.drivesOpened() } label: {
-                        Label("Index Drives", systemImage: "list.bullet.rectangle").frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.large).buttonStyle(.borderedProminent).disabled(outputDir.isEmpty)
+            if runner.isRunning {
+                Button(role: .destructive) { runner.cancel() } label: {
+                    Label(runner.cancelled ? "Stopping…" : "Stop", systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
                 }
+                .disabled(runner.cancelled)
+                .controlSize(.large).buttonStyle(.borderedProminent).tint(.red)
+            } else {
+                Button { if model.syncOrder == .choose { model.drivesOpened() }; model.syncNew() } label: {
+                    Label(model.syncOrder == .choose ? "Sync New…" : "Sync New", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
+                }
+                .controlSize(.large).buttonStyle(.borderedProminent).disabled(outputDir.isEmpty || folders.blockReason != nil)
+                .help("Downloads and stitches every new drive. To pick drives, make extra videos or redo maps, go to Drives.")
             }
             if runner.isRunning { progressBlock(scale) }
             logView
@@ -234,7 +227,7 @@ struct ContentView: View {
                         Button("Download") { model.openReleasePage() }.buttonStyle(.borderedProminent)
                             .help("Opens the release page. Settings ▸ About can install updates for you.")
                     }
-                    Button { model.updateVersion = nil } label: { Image(systemName: "xmark") }
+                    Button { model.closeUpdateNotice() } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }
@@ -447,7 +440,7 @@ struct ContentView: View {
         folderRow(title: "Stitched videos", path: $outputDir, issue: folders.outIssue, space: folders.outSpace, isChunks: false)
     }
     private var chunksRow: some View {
-        folderRow(title: "Raw HEVC chunks", path: $chunksDir, issue: folders.chunksIssue, space: folders.chunksSpace, isChunks: true)
+        folderRow(title: "Temporary files", path: $chunksDir, issue: folders.chunksIssue, space: folders.chunksSpace, isChunks: true)
     }
 
     private func folderRow(title: String, path: Binding<String>, issue: String?,
@@ -456,6 +449,7 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text(title).fontWeight(.medium).lineLimit(1)
+                    .help(isChunks ? "The raw footage from the comma, which stays here unless “Delete raw chunks after stitching” is on, and extra videos while they are being made." : "")
                 Spacer(minLength: 0)
                 if isChunks && chunksCustom {
                     Button("Use Default") {
@@ -463,7 +457,7 @@ struct ContentView: View {
                         model.followChunks()
                     }
                     .buttonStyle(.link).font(.caption)
-                    .help("Keep the raw chunks in a folder inside the stitched videos folder")
+                    .help("Keep the temporary files in a folder inside the stitched videos folder")
                 }
                 Button("Choose…") { choose(path, isChunks: isChunks) }
                     .controlSize(.small).accessibilityLabel("Choose the folder for \(title.lowercased())")
@@ -473,6 +467,10 @@ struct ContentView: View {
             if let issue {
                 Label(issue, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if isChunks && folders.worksOverNetwork {
+                Text("Choose a folder on this Mac to make extra videos faster").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Your stitched videos are on a network drive, and so is this folder. With this one on the Mac, extra videos are made here and only the finished ones go over the network.")
             } else if let s = space, s.total > 0 {
                 HStack(spacing: 8) {
                     ProgressView(value: Double(s.total - s.free), total: Double(s.total))
@@ -501,40 +499,21 @@ struct ContentView: View {
     }
 }
 
-// The name and the Settings button share the bar with the window's own buttons.
+// The name is in the bar with the window's own buttons.
 private struct MainToolbar: ViewModifier {
-    @EnvironmentObject var maps: MapStore  // a dot on Settings… says that there are newer maps
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content.toolbar(removing: .title).toolbar { name; settings }
-        } else {
-            content.toolbar { settings }  // macOS 14 keeps the window's own title
-        }
-    }
-
-    @ToolbarContentBuilder private var name: some ToolbarContent {
         if #available(macOS 26, *) {
-            ToolbarItem(placement: .navigation) { AppTitle().padding(.leading, 4) }.sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible)  // Settings… goes to the far right
-        } else {
-            ToolbarItem(placement: .navigation) { AppTitle().padding(.leading, 4) }
-            ToolbarItem { Spacer() }
-        }
-    }
-
-    private var settings: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            SettingsLink {
-                HStack(spacing: 5) {
-                    Label("Settings…", systemImage: "gearshape").labelStyle(.titleAndIcon)
-                    if !maps.old.isEmpty { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityLabel(maps.oldText) }
-                }
+            content.toolbar(removing: .title).toolbar {
+                ToolbarItem(placement: .navigation) { AppTitle().padding(.leading, 4) }.sharedBackgroundVisibility(.hidden)
             }
-            .help(maps.old.isEmpty ? "Sync order, automatic sync, speed limit, notifications, updates…" : maps.oldText + ": see Maps in Settings")
+        } else if #available(macOS 15, *) {
+            content.toolbar(removing: .title).toolbar { ToolbarItem(placement: .navigation) { AppTitle().padding(.leading, 4) } }
+        } else {
+            content  // macOS 14 keeps the window's own title
         }
     }
 }
 
-private extension View {
+extension View {
     func mainToolbar() -> some View { modifier(MainToolbar()) }
 }

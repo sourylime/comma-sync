@@ -51,7 +51,7 @@ echo "==> Compiling the app (arm64 + x86_64, macOS $MIN_MACOS and later)"
 # app runs natively on Intel Macs too (the core already is universal).
 SWIFT_SRC=("$DIR"/*.swift)
 FRAMEWORKS=(-framework SwiftUI -framework AppKit -framework IOKit -framework UserNotifications
-            -framework ServiceManagement -framework Network)
+            -framework ServiceManagement -framework Network -framework WebKit)
 compile() {
   swiftc -parse-as-library -O -target "$1-apple-macos$MIN_MACOS" "${SWIFT_SRC[@]}" \
     -o "$DIR/CommaSync-$1" "${FRAMEWORKS[@]}"

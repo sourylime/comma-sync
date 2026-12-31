@@ -114,6 +114,60 @@ func TestTripStartsAndEndsWhereTheDriveDid(t *testing.T) {
 	}
 }
 
+// encodeEvent says that a frame of a segment was filmed at some moment (see encodeEvents).
+func encodeEvent(said, filmed float64, segment, frame int) []byte {
+	seg := make([]byte, 9*8)
+	put := func(w int, v uint64) { binary.LittleEndian.PutUint64(seg[w*8:], v) }
+	put(0, 2<<32|1<<48)
+	put(1, uint64(said*1e9))
+	put(2, 14)
+	put(3, 5<<32)
+	put(5, uint64(uint32(segment))<<32)
+	put(6, uint64(uint32(frame)))
+	put(7, uint64(filmed*1e9))
+	var msg bytes.Buffer
+	binary.Write(&msg, binary.LittleEndian, uint32(0))
+	binary.Write(&msg, binary.LittleEndian, uint32(len(seg)/8))
+	msg.Write(seg)
+	return msg.Bytes()
+}
+
+// The track says when the drive's videos begin, from the frames in the logs, also when the first
+// log is missing. When nobody knows where the videos begin, neither does the track.
+func TestTrackKnowsWhenItsVideosBegin(t *testing.T) {
+	_, place := madeUpDrive()
+	log := func(segment int) []byte {
+		from := 3.2 + 60*float64(segment)
+		b := encodeEvent(from+0.17, from+0.1, segment, 2)
+		for at := from + 5; at < from+60; at++ {
+			lat, lon := place(at)
+			b = append(b, fixAt(at, lat, lon, true)...)
+		}
+		return b
+	}
+	dir := t.TempDir()
+	var logs []string
+	for i := range 3 {
+		logs = append(logs, filepath.Join(dir, "log"+string(rune('0'+i))))
+		must(t, os.WriteFile(logs[i], log(i), 0o644))
+	}
+	const start = 1_766_000_000_000
+	for _, c := range []struct {
+		logs  []string
+		first int
+		want  int64
+	}{{logs, 0, start + 3200}, {logs[1:], 0, start + 3200}, {logs[1:], 1, start + 63200}, {logs, -1, 0}} {
+		out := t.TempDir()
+		must(t, trackFromLogs(c.logs, c.first, out, "x"))
+		if got := videoStart(tripPath(out, "x")); got != c.want {
+			t.Errorf("first %d: %d, not %d", c.first, got, c.want)
+		}
+		if !trackIsCurrent(tripPath(out, "x")) || len(readTrack(tripPath(out, "x"))) < 100 {
+			t.Error("it isn't a whole track")
+		}
+	}
+}
+
 // Motion that doesn't match the fixes is left alone.
 func TestTripIgnoresWrongMotion(t *testing.T) {
 	_, place := madeUpDrive()
@@ -150,7 +204,7 @@ func TestTripFromALogCutShort(t *testing.T) {
 func TestQuickestExtrasFirst(t *testing.T) {
 	clearLive(t, "WITH_360=1", "WITH_COMBINED=1", "WITH_VERTICAL=1", "VR_QUALITY=best")
 	mk := func(r string, secs float64) *drive {
-		return &drive{stitched: stitched{route: r}, tried: map[string]bool{}, secs: secs}
+		return &drive{stitched: stitched{route: r}, mapped: true, tried: map[string]bool{}, secs: secs}
 	}
 	w := &syncRun{drives: []*drive{mk("long", 900), mk("short", 100)}}
 	var order []string
@@ -166,6 +220,26 @@ func TestQuickestExtrasFirst(t *testing.T) {
 	if got, want := strings.Join(order, ", "), "short vertical, short combined, short 360, long vertical, long combined, long 360"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
+	w = &syncRun{together: true, drives: []*drive{mk("long", 900), mk("short", 100)}} // their videos are copied here first
+	order = nil
+	for range 6 {
+		_, d, todo := w.next(currentPlan(os.Getenv))
+		d.tried[todo[0].kind] = true
+		order = append(order, d.route+" "+todo[0].kind)
+	}
+	if got, want := strings.Join(order, ", "), "short vertical, short combined, short 360, long vertical, long combined, long 360"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	w.drives = []*drive{mk("a", 600), mk("b", 500)}
+	for range 6 {
+		_, d, todo := w.next(currentPlan(os.Getenv))
+		d.tried[todo[0].kind] = true
+		order = append(order, d.route+" "+todo[0].kind)
+	}
+	if got, want := strings.Join(order[6:], ", "), "b vertical, b combined, b 360, a vertical, a combined, a 360"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	w.together = false
 	w.drives = []*drive{mk("a", 600), mk("b", 500)}
 	order = nil
 	for range 6 {

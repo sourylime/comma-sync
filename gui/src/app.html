@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Comma Sync</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
+</head>
+<body class="app">
+  <nav class="rail" role="tablist" aria-label="Pages" aria-orientation="vertical">
+    <button role="tab" id="go-sync" aria-controls="page-sync" data-icon="sync" title="Sync (Ctrl+1)"><span id="syncWord">Sync</span></button>
+    <button role="tab" id="go-drives" aria-controls="page-drives" data-icon="list" title="Drives (Ctrl+2)"><span>Drives</span></button>
+    <button role="tab" id="go-viewer" aria-controls="page-viewer" data-icon="watch" title="Viewer (Ctrl+3)"><span>Viewer</span></button>
+    <button role="tab" id="go-settings" aria-controls="page-settings" data-icon="gear" title="Settings (Ctrl+4)"><span>Settings</span></button>
+    <span class="gap"></span>
+    <span class="beta hidden" id="beta" title="This is the beta build: new features to try before they reach the main app.">BETA</span>
+  </nav>
+  <main class="pages">
+    <iframe role="tabpanel" id="page-sync" title="Sync"></iframe>
+    <iframe role="tabpanel" id="page-drives" title="Drives"></iframe>
+    <section role="tabpanel" id="page-viewer" aria-label="Viewer">
+      <header class="vhead hidden" id="vhead"><b id="vname"></b><small id="vsub"></small></header>
+      <div class="vbody">
+        <iframe class="hidden" id="vframe" title="The drive's videos and map" allow="autoplay; fullscreen"></iframe>
+        <div class="vnote" id="vnote">
+          <span class="vpic" id="vpic"></span>
+          <p id="vtext"></p>
+          <small class="hidden" id="vmore">It opens here as soon as it's ready.</small>
+          <button class="btn" id="vbtn"></button>
+        </div>
+      </div>
+    </section>
+    <iframe role="tabpanel" id="page-settings" title="Settings"></iframe>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

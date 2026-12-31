@@ -18,6 +18,9 @@ final class DriveIndex: ObservableObject {
     @Published var progress: IndexProgress? = nil  // while loading: how far the scan is
     @Published var folderDuration: Double? = nil  // how long the footage folder took, without the search for the comma
     @Published var comma: CommaStorage? = nil  // how full the comma is, from the last index
+    // The latest scan reached the comma. Otherwise what is known of it is from some earlier day: which
+    // drives it is about to delete, and how full it is, may long be different.
+    @Published var commaAnswered = false
 }
 
 struct CommaStorage: Codable, Equatable {
@@ -77,6 +80,7 @@ struct Drive: Identifiable, Codable, Equatable {
     let cameraSizesKB: [String: Int]?
     let deleteSoon: Bool?
     let trip: Trip?
+    var extras: [String]?  // the extra videos in its folder: vertical, combined, vr360, wide_180…
     var id: String { route }
     var alreadySynced: Bool { synced == true }
 
@@ -101,6 +105,7 @@ struct Drive: Identifiable, Codable, Equatable {
         cameraSizesKB = (try? c.decodeIfPresent([String: Int].self, forKey: .cameraSizesKB)) ?? nil
         deleteSoon = (try? c.decodeIfPresent(Bool.self, forKey: .deleteSoon)) ?? nil
         trip = (try? c.decodeIfPresent(Trip.self, forKey: .trip)) ?? nil
+        extras = (try? c.decodeIfPresent([String].self, forKey: .extras)) ?? nil
     }
     func downloadKB(cameras: [String], audio: Bool) -> Int? {
         guard let s = cameraSizesKB else { return nil }
@@ -151,7 +156,9 @@ final class FolderWatch: ObservableObject {
     @Published private(set) var chunksIssue: String?
     @Published private(set) var outSpace: (free: Int64, total: Int64)?
     @Published private(set) var chunksSpace: (free: Int64, total: Int64)?
+    @Published private(set) var worksOverNetwork = false  // both folders are on a network drive
     private var out = "", chunks = ""
+    private var checking = false, again = false
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
 
@@ -176,14 +183,22 @@ final class FolderWatch: ObservableObject {
     }
 
     func recheck() {
-        let o = Self.problem(out)
-        let c = chunks.isEmpty ? o : Self.problem(chunks)
-        if o != outIssue { outIssue = o }
-        if c != chunksIssue { chunksIssue = c }
+        guard !checking else { again = true; return }  // a network drive can take its time to answer
+        checking = true
         let (a, b) = (out, chunks)
         DispatchQueue.global(qos: .utility).async {
-            let os = Self.space(a), cs = Self.space(b.isEmpty ? a : b)
+            let o = Self.problem(a), c = b.isEmpty ? o : Self.problem(b)
             DispatchQueue.main.async {
+                guard a == self.out, b == self.chunks else { return }
+                if o != self.outIssue { self.outIssue = o }
+                if c != self.chunksIssue { self.chunksIssue = c }
+            }
+            let os = Self.space(a), cs = Self.space(b.isEmpty ? a : b)
+            let far = os != nil && cs != nil && Self.onNetwork(a) && Self.onNetwork(b.isEmpty ? a : b)
+            DispatchQueue.main.async {
+                self.checking = false
+                if self.again { self.again = false; self.recheck() }
+                if self.worksOverNetwork != far { self.worksOverNetwork = far }
                 self.outSpace = os
                 self.chunksSpace = cs
             }
@@ -201,6 +216,12 @@ final class FolderWatch: ObservableObject {
             return "“\(parts[2])” isn't connected — plug the drive in before starting a transfer."
         }
         return nil
+    }
+
+    static func onNetwork(_ path: String) -> Bool {
+        var url = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+        return (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
     }
 
     // Free and total space of the volume holding path (its nearest existing folder).
@@ -276,8 +297,10 @@ final class AppModel: ObservableObject {
     let folders = FolderWatch()
     let thumbs = ThumbnailStore()
     let maps = MapStore()
+    let viewer = ViewerStore()
     private(set) var auto: AutoSync!
 
+    @Published var page = Page.sync  // of the main window
     @Published var updateVersion: String? = nil
     @Published var updateURL = ""
     @Published var updateNote = ""  // what the Check for Updates button found
@@ -322,6 +345,12 @@ final class AppModel: ObservableObject {
     private init() {
         migrate()
         auto = AutoSync(model: self)
+        runner.onExtra = { [weak self] route, kind in
+            guard let self, let i = self.index.drives.firstIndex(where: { $0.route == route }) else { return }
+            var d = self.index.drives[i]
+            if d.extras?.contains(kind) != true { d.extras = (d.extras ?? []) + [kind]; self.index.drives[i] = d }
+            self.viewer.added(to: d.stamp)
+        }
         // Whatever is switched, in whichever window, reaches a run that is under way.
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.switchLive()
@@ -383,8 +412,12 @@ final class AppModel: ObservableObject {
         noteFinishedUpdate()
         checkForUpdate()
         checkMaps()
-        // Re-check twice a day, so an app left running still hears about new releases.
-        Timer.scheduledTimer(withTimeInterval: 12 * 3600, repeats: true) { [weak self] _ in self?.checkForUpdate(); self?.checkMaps() }
+        // An app that is left open hears about new releases too. By the clock: a timer doesn't count the hours the Mac sleeps.
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self, (self.ud.object(forKey: "autoUpdateCheck") as? Bool) ?? true else { return }
+            if Date() >= self.nextUpdateCheck { self.checkForUpdate() }
+            if Date() >= self.nextMapsCheck { self.checkMaps() }
+        }
         auto.start()
     }
 
@@ -420,7 +453,7 @@ final class AppModel: ObservableObject {
     }
 
     // How trip maps are drawn.
-    private var mapEnv: [String: String] {
+    var mapEnv: [String: String] {
         ["MAP_STREETS": ((ud.object(forKey: "mapStreets") as? Bool) ?? true) ? "1" : "0",
          "MAP_STYLE": ud.string(forKey: "mapStyle") ?? "light"]
     }
@@ -469,7 +502,7 @@ final class AppModel: ObservableObject {
     private func confirmFolders(_ go: @escaping () -> Void) {
         if ud.bool(forKey: "foldersConfirmed") { go(); return }
         alert = AppAlert(title: "Save footage here?",
-                         message: "Stitched videos will be saved in:\n\(outputDir)\n\nRaw chunks go in:\n\(chunksDir)\n\nA drive is about 6 GB an hour of driving. You can change either folder in the main window.",
+                         message: "Stitched videos will be saved in:\n\(outputDir)\n\nTemporary files, such as the raw footage from the comma, go in:\n\(chunksDir)\n\nA drive is about 6 GB an hour of driving. You can change either folder on the Sync page.",
                          confirmTitle: "Continue", onConfirm: { [weak self] in
                              self?.ud.set(true, forKey: "foldersConfirmed"); go()
                          }, otherTitle: "Choose Folders…", onOther: {
@@ -490,7 +523,7 @@ final class AppModel: ObservableObject {
                 self.offerOrder()
                 return
             }
-            self.runner.start(args: ["sync"], routes: [], env: self.engineEnv(), onFinish: { [weak self] in self?.afterRun() })
+            self.runner.start(args: ["sync"], routes: [], env: self.engineEnv(), automatic: !interactive, onFinish: { [weak self] in self?.afterRun() })
         }
         if interactive { confirmFolders(go) } else if ud.bool(forKey: "foldersConfirmed") { go() }
     }
@@ -562,6 +595,7 @@ final class AppModel: ObservableObject {
         folders.recheck()
         thumbs.forgetMissing()
         if reloadsOnOpen { refreshDrives() } else { markSynced(runner.doneRoutes) }
+        if runner.runArgs.first == "sync" { auto.ran(runner) }
         if let m = runner.busyMessage { alert = AppAlert(title: "Already syncing", message: m) }
     }
 
@@ -582,12 +616,14 @@ final class AppModel: ObservableObject {
     }
 
     private var folderPair: String { outputDir + "\n" + chunksDir }
-    // Settings ▸ Display: scan each time the drives window opens, or only when asked to.
+    // Settings ▸ Display: scan each time the Drives page opens, or only when asked to.
     private var reloadsOnOpen: Bool { (ud.object(forKey: "indexOnOpen") as? Bool) ?? true }
 
-    // The drives window was opened, or brought forward by a button that opens it.
+    // The Drives page was opened.
     func drivesOpened() {
         guard !index.loading else { return }
+        // Going back and forth between the pages isn't a reason to look through everything again.
+        if let at = index.lastIndexed, Date().timeIntervalSince(at) < 60, !index.drives.isEmpty, ud.string(forKey: "cachedDrivesFrom") == folderPair { return }
         if reloadsOnOpen || !showSavedDrives() { refreshDrives() }
     }
 
@@ -609,6 +645,23 @@ final class AppModel: ObservableObject {
         for i in ds.indices where routes.contains(ds[i].route) && !ds[i].stitchedOnly { ds[i].synced = true }
         index.drives = ds
         saveDrives(ds)
+        // Which extra videos they have now is in their folders, which may be on the network.
+        let done = ds.filter { routes.contains($0.route) }.map { ($0.stamp, outputFolder(for: $0).path) }
+        DispatchQueue.global(qos: .utility).async {
+            var found: [String: [String]] = [:]
+            for (stamp, folder) in done {
+                let kinds = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasPrefix(stamp + "__") && $0.hasSuffix(".mp4") }
+                    .map { String($0.dropFirst(stamp.count + 2).dropLast(4).split(separator: " ").first ?? "") }
+                found[stamp] = kinds.filter { !["road", "wide", "driver"].contains($0) }
+            }
+            DispatchQueue.main.async {
+                guard !self.index.loading else { return }
+                var ds = self.index.drives
+                for i in ds.indices { if let x = found[ds[i].stamp] { ds[i].extras = x } }
+                self.index.drives = ds
+                self.saveDrives(ds)
+            }
+        }
     }
 
     // searchNew also looks on networks the comma has never been found on.
@@ -660,6 +713,7 @@ final class AppModel: ObservableObject {
                 self.index.commaWhy = r.why
                 if let c = r.comma { self.index.comma = c }
                 self.index.offline = !r.reached
+                self.index.commaAnswered = r.reached
                 guard !r.drives.isEmpty else { return }
                 self.index.diag = ""
                 var merged = r.drives
@@ -850,13 +904,20 @@ final class AppModel: ObservableObject {
 
     // MARK: update check
 
-    private func checkMaps() { if (ud.object(forKey: "autoUpdateCheck") as? Bool) ?? true { maps.check() } }
+    private var nextUpdateCheck = Date.distantPast, nextMapsCheck = Date.distantPast
+
+    private func checkMaps() {
+        guard (ud.object(forKey: "autoUpdateCheck") as? Bool) ?? true else { return }
+        nextMapsCheck = Date() + 12 * 3600
+        maps.check { [weak self] in self?.nextMapsCheck = Date() + 900 }
+    }
 
     // asked: someone pressed the button, so it checks whatever the setting is and says what
     // it found.
     func checkForUpdate(asked: Bool = false) {
         updateNote = asked ? "Checking…" : ""
         guard asked || (ud.object(forKey: "autoUpdateCheck") as? Bool) ?? true else { updateVersion = nil; return }
+        nextUpdateCheck = Date() + 600 // without an answer; else later
         let note = { (s: String) in DispatchQueue.main.async { if asked { self.updateNote = s } } }
         let core = Paths.core, version = appVersion
         DispatchQueue.global().async {
@@ -877,17 +938,23 @@ final class AppModel: ObservableObject {
                 note("GitHub couldn't be reached. Try again later.")
                 return
             }
+            DispatchQueue.main.async { self.nextUpdateCheck = Date() + 2 * 3600 }
             guard u.updateAvailable, let tag = u.tag, let url = u.url, Self.trustedReleaseURL(url) else {
                 note("You have the newest version.")
                 return
             }
-            note("\(tag) is available. Get it from the main window.")
+            note("\(tag) is available. Get it on the Sync page.")
             DispatchQueue.main.async {
+                guard asked || tag != self.closedUpdate else { return }
                 self.updateVersion = tag
                 self.updateURL = url
             }
         }
     }
+
+    // It isn't shown again until the next start, or until the button in Settings is pressed.
+    private var closedUpdate: String?
+    func closeUpdateNotice() { closedUpdate = updateVersion; updateVersion = nil }
 
     // Only this project's own GitHub pages are ever opened from the update banner.
     static func trustedReleaseURL(_ s: String) -> Bool {
@@ -1019,7 +1086,7 @@ final class AppModel: ObservableObject {
             }
             // With a light and a dark one, the one that goes with how the app looks now.
             let darkNow = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            NSWorkspace.shared.open(URL(fileURLWithPath: darkNow ? m.dark ?? m.file : m.file))
+            NSWorkspace.shared.open(URL(fileURLWithPath: darkNow ? m.dark ?? m.file : m.file, isDirectory: false))
             if let why = m.noStreets {
                 self?.alert = AppAlert(title: "This map has no streets yet",
                                        message: "They couldn't be fetched: \(why). Comma Sync tries again when you next open the map from here, and at the end of the next sync. To have the streets without the internet, download your state or country in Settings ▸ Maps.")
@@ -1029,14 +1096,16 @@ final class AppModel: ObservableObject {
 
     // MARK: Finder
 
-    func outputFolder(for d: Drive) -> URL { URL(fileURLWithPath: outputDir).appendingPathComponent(d.stamp) }
+    // Nothing here may ask for anything in the footage folder on the main thread, not even what kind of
+    // thing it is, as URL does by itself unless it is told: on a busy network drive that takes as long as
+    // it takes, and the whole window stands still.
+    func outputFolder(for d: Drive) -> URL { URL(fileURLWithPath: outputDir + "/" + d.stamp, isDirectory: true) }
 
     func revealDrive(_ d: Drive) {
-        let out = outputFolder(for: d)
-        if FileManager.default.fileExists(atPath: out.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([out])
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: chunksDir)])
+        let out = outputFolder(for: d), raw = URL(fileURLWithPath: chunksDir, isDirectory: true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let there = FileManager.default.fileExists(atPath: out.path)
+            DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([there ? out : raw]) }
         }
     }
 
@@ -1060,7 +1129,7 @@ func bringForward(_ id: String) -> Bool {
 
 // The main window, wherever it is. With it closed, the Dock icon (or the menu bar item)
 // opens it again.
-func showMainWindow() { bringForward("main") }
+func showMainWindow() { AppModel.shared.page = .sync; bringForward("main") }
 
 // macOS only asks about local network access when the APP itself touches the network.
 final class LocalNetworkPrimer {
@@ -1086,7 +1155,9 @@ final class LocalNetworkPrimer {
 // light check every 10 minutes (no network sweep: cached address and Bonjour only) covers
 // networks where Bonjour doesn't pass. It only syncs after the comma has been away for a
 // while (it came home from a drive), or once at launch if the last auto-sync was over an
-// hour ago — never in a loop while it sits on the network.
+// hour ago — never in a loop while it sits on the network. An arrival counts until a sync has
+// really started. And as the comma arrives, its last drive is still being written and left out, so
+// there is a second sync for that one shortly after; one that broke off is tried again as well.
 final class AutoSync: ObservableObject {
     @Published private(set) var commaHere = false
     @Published private(set) var lastAutoSync: Date? = UserDefaults.standard.object(forKey: "lastAutoSync") as? Date
@@ -1099,6 +1170,10 @@ final class AutoSync: ObservableObject {
     // while Bonjour can't see it, so leaving is noticed on networks without Bonjour too.
     private var bonjourHere = false
     private var probeHere = false
+    private var due: Date?   // from when on a sync is wanted
+    private var tries = 0    // syncs in a row that didn't finish
+    private var announced = false
+    private var waiting: Timer?
 
     var enabled: Bool { UserDefaults.standard.bool(forKey: "autoSync") }
 
@@ -1128,6 +1203,7 @@ final class AutoSync: ObservableObject {
     func stop() {
         browser?.cancel(); browser = nil
         timer?.invalidate(); timer = nil
+        want(nil)
     }
 
     // A quiet check: ask the core to find the comma without sweeping the network.
@@ -1166,20 +1242,49 @@ final class AutoSync: ObservableObject {
         let wasAway = awaySince
         commaHere = true
         awaySince = nil
-        guard let away = wasAway else { return }
+        guard let away = wasAway else { attempt(); return }
         let cameHome = away == Date.distantPast
             ? (lastAutoSync.map { Date().timeIntervalSince($0) > 3600 } ?? true) // first sighting since launch
             : Date().timeIntervalSince(away) > 600 // gone 10+ minutes: it was out driving
-        if cameHome { trigger() }
+        if cameHome { tries = 0; announced = false; want(Date()) }
+        attempt()
     }
 
-    private func trigger() {
-        guard let model, !model.runner.isRunning, model.folders.blockReason == nil else { return }
+    private func want(_ when: Date?) {
+        due = when
+        waiting?.invalidate()
+        waiting = when == nil ? nil : Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.attempt() }
+    }
+
+    // Starts the sync that is wanted, or leaves it for the next turn: another one may be running, the
+    // footage drive may be away, or the battery low.
+    private func attempt() {
+        guard enabled, commaHere, let when = due, when <= Date(), let model, !model.runner.isRunning, model.folders.blockReason == nil else { return }
         if let b = batteryState(), b.onBattery, b.percent < 20 { return }
+        want(nil)  // before it starts: how it ends may want another
+        model.syncNew(interactive: false)
+        guard model.runner.isRunning else { want(when); return }
         lastAutoSync = Date()
         UserDefaults.standard.set(lastAutoSync, forKey: "lastAutoSync")
-        Notifier.shared.post(title: "Comma found", body: "Syncing new drives automatically.")
-        model.syncNew(interactive: false)
+        if !announced { Notifier.shared.post(title: "Comma found", body: "Syncing new drives automatically.") }
+        announced = true
+    }
+
+    // How a Sync New went, whoever started it.
+    func ran(_ r: SyncRunner) {
+        guard enabled else { return }
+        if r.cancelled {  // not again until the next drive
+            tries = 0
+            want(nil)
+        } else if r.leftRecording {  // the core leaves out what was written to in the last two minutes
+            tries = 0
+            want(Date().addingTimeInterval(135))
+        } else if r.unfinished {
+            tries += 1
+            if tries < 3 { want(Date().addingTimeInterval(600)) }
+        } else {
+            tries = 0
+        }
     }
 }
 
@@ -1230,7 +1335,7 @@ final class ThumbnailStore: ObservableObject {
         guard !inFlight.contains(key), !failed.contains(key) else { return }
         inFlight.insert(key)
         let cache = dir.appendingPathComponent(key + ".jpg")
-        let folder = URL(fileURLWithPath: outputDir).appendingPathComponent(key)
+        let folder = outputDir + "/" + key
         queue.async { [weak self] in
             guard let self else { return }
             self.limit.wait()
@@ -1239,7 +1344,7 @@ final class ThumbnailStore: ObservableObject {
             if img == nil, let ffmpeg = findTool("ffmpeg") {
                 try? FileManager.default.createDirectory(at: self.dir, withIntermediateDirectories: true)
                 for lbl in ["wide", "road", "driver"] {
-                    let src = folder.appendingPathComponent("\(key)__\(lbl).mp4").path
+                    let src = "\(folder)/\(key)__\(lbl).mp4"
                     guard FileManager.default.fileExists(atPath: src) else { continue }
                     for at in ["20", "1"] {
                         let p = Process()

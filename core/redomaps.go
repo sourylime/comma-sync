@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,6 +100,9 @@ func redoMap(comma func() (*ssh.Client, error), route string) error {
 			if !fileExists(gpx) {
 				return fmt.Errorf("it has no GPS track yet, and that is made from the comma's logs: %w", err)
 			}
+			if trackVersion(gpx) >= 2 {
+				return drawTripMaps(outdir, stamp, true)
+			}
 			logf("      %s: an older version made this track, so its start or end may be a little off. It can be made anew when the comma has the drive's logs and is on the network.", stamp)
 		}
 	}
@@ -147,7 +151,11 @@ func fetchTrack(c *ssh.Client, all []remoteFile, outdir, stamp string) error {
 		here = append(here, p)
 		mapStep(0.4*float64(i+1)/float64(len(logs)), "Fetching the GPS logs")
 	}
-	return trackFromLogs(here, outdir, stamp)
+	first := -1 // when the comma has deleted the drive's beginning, the videos may still have it
+	if slices.ContainsFunc(all, func(f remoteFile) bool { return segNum(path.Dir(f.rel)) == 0 }) {
+		first = 0
+	}
+	return trackFromLogs(here, first, outdir, stamp)
 }
 
 func copyLog(sc *sftp.Client, f remoteFile, to string) error {

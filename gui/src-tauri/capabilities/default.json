@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The pages talk to each other and to the app's own commands, nothing else",
-  "windows": ["main", "drives", "settings"],
+  "windows": ["main"],
   "permissions": [
     "core:event:default"
   ]

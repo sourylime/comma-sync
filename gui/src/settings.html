@@ -69,7 +69,7 @@
     <h2>Trip maps</h2>
     <div class="card">
       <div class="set opt"><input type="checkbox" id="trips" aria-label="Make a trip map for each drive" /><div>Make a trip map for each drive
-        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). For drives you already have, use Redo Maps in the drives window.</small></div></div>
+        <small>Saves a map of the drive that opens in any PDF viewer or browser (.pdf) next to its videos, and the exact GPS track for mapping apps (.gpx). For drives you already have, use Redo Maps on the Drives page.</small></div></div>
       <div class="set"><label class="pick">Map style
         <select id="mapStyle"><option value="light">Light</option><option value="dark">Dark</option><option value="both">Both</option></select></label></div>
       <div class="set opt"><input type="checkbox" id="mapStreets" aria-label="Show streets on the map" /><div>Show streets on the map
@@ -99,10 +99,12 @@
     <div class="card">
       <div class="set"><label class="pick">Appearance
         <select id="theme"><option value="auto">Follow the system</option><option value="light">Light</option><option value="dark">Dark</option></select></label></div>
-      <div class="set opt"><input type="checkbox" id="indexOnOpen" aria-label="Reload the drives each time Index Drives is opened" /><div>Reload the drives each time Index Drives is opened
+      <div class="set opt"><input type="checkbox" id="indexOnOpen" aria-label="Reload the drives each time Drives is opened" /><div>Reload the drives each time Drives is opened
         <small>Looks through your footage folder and at your comma again, so the list is always current. Off: the list stays as it was until you click its reload button.</small></div></div>
+      <div class="set opt"><input type="checkbox" id="viewerPlays" aria-label="Start playing when a drive is opened" /><div>Start playing when a drive is opened
+        <small>Off: the Viewer waits until you click its play button or the picture.</small></div></div>
       <div class="set opt"><input type="checkbox" id="tray" aria-label="Keep running in the tray" /><div>Keep running in the tray when the window is closed
-        <small>An icon by the clock with the progress, Sync New and Stop. Off: closing the main window quits.</small>
+        <small>An icon by the clock with the progress, Sync New and Stop. Off: closing the window quits.</small>
         <small class="bad hidden" id="trayError"></small></div></div>
       <div class="set opt"><input type="checkbox" id="taskbar" aria-label="Show progress on the taskbar icon" /><div>Show progress on the taskbar icon
         <small id="taskbarNote">On Linux, only some desktops can show it.</small></div></div>

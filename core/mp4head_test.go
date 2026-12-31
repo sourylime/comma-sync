@@ -45,8 +45,8 @@ func TestMP4HeadMatchesFFprobe(t *testing.T) {
 			t.Fatal(err)
 		}
 		want, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
-		if !ok || math.Abs(dur-want) > 0.01 || audio != ffprobeHasAudio(at(n)) {
-			t.Errorf("%s: %.3f s, audio %v, ok %v; ffprobe says %.3f s, audio %v", n, dur, audio, ok, want, ffprobeHasAudio(at(n)))
+		if heard, _ := ffprobeHasAudio(at(n)); !ok || math.Abs(dur-want) > 0.01 || audio != heard {
+			t.Errorf("%s: %.3f s, audio %v, ok %v; ffprobe says %.3f s, audio %v", n, dur, audio, ok, want, heard)
 		}
 	}
 

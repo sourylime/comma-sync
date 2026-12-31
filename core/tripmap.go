@@ -97,8 +97,13 @@ var tellOfOfflineMaps = sync.OnceFunc(func() {
 // mapsUnderWay is which of how many maps is being made, so that one bar shows them all.
 var mapsUnderWay = struct{ index, total int }{0, 1}
 
+var noMapSteps bool // in the viewer, whose maps are no part of a run
+
 // mapStep moves the bar: share is how much of this drive's map is done.
 func mapStep(share float64, doing string) {
+	if noMapSteps {
+		return
+	}
 	w := mapsUnderWay
 	emit(ProgressEvent{Type: "progress", Route: curRoute, Phase: "maps", Percent: (float64(w.index) + share) / float64(max(1, w.total)) * 100, Message: doing})
 }
@@ -106,10 +111,11 @@ func mapStep(share float64, doing string) {
 // makeTripMap draws the maps of a drive that has a track, except those that are good already.
 func makeTripMap(outdir, stamp string) error { return drawTripMaps(outdir, stamp, false) }
 
-// drawTripMaps does that. again: also the good ones, but never one with streets as one without.
-func drawTripMaps(outdir, stamp string, again bool) error {
+// mapsToDraw is which maps of a drive that has a track are missing, out of date or without their
+// streets: dark or not, and the note in the one there is now. again: all of them.
+func mapsToDraw(outdir, stamp string, again bool) map[bool]string {
 	gpx := tripPath(outdir, stamp)
-	todo := map[bool]string{} // dark or not: the note in the one there is now
+	todo := map[bool]string{}
 	styles := mapStyles()
 	// One in the other style, from before the track changed, would go on showing the old one.
 	if other := !styles[0]; len(styles) == 1 && fileExists(mapPath(outdir, stamp, other)) && !outputFresh(mapPath(outdir, stamp, other), []string{gpx}) {
@@ -124,6 +130,13 @@ func drawTripMaps(outdir, stamp string, again bool) error {
 			todo[dark] = note
 		}
 	}
+	return todo
+}
+
+// drawTripMaps does that. again: also the good ones, but never one with streets as one without.
+func drawTripMaps(outdir, stamp string, again bool) error {
+	gpx := tripPath(outdir, stamp)
+	todo := mapsToDraw(outdir, stamp, again)
 	if len(todo) == 0 {
 		return nil
 	}
@@ -159,26 +172,38 @@ func drawTripMaps(outdir, stamp string, again bool) error {
 }
 
 // mendMaps adds the streets to the maps in the footage folder that were made without them, or
-// without some of them, because they couldn't be had then. It comes at the end of a run.
+// without some of them, because they couldn't be had then. It comes after the maps of the run's own
+// drives; when those couldn't get them just now, the older ones have to wait for the next run.
 func mendMaps() {
 	if !withTrips() || !mapStreets() {
 		return
 	}
 	es, _ := os.ReadDir(rootDir())
-	var bare []string
-	for _, e := range es {
-		outdir := filepath.Join(rootDir(), e.Name())
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
+	found := make([]bool, len(es))
+	inParallel("", len(es), func(i int) { // one after the other, each would wait for a network drive's answer
+		name := es[i].Name()
+		outdir := filepath.Join(rootDir(), name)
+		if !es[i].IsDir() || strings.HasPrefix(name, ".") {
+			return
 		}
 		for _, dark := range mapStyles() {
-			if n := noteOf(mapPath(outdir, e.Name(), dark)); (n == mapNote || n == mapNotePart) && fileExists(tripPath(outdir, e.Name())) {
-				bare = append(bare, e.Name())
-				break
+			if n := noteOf(mapPath(outdir, name, dark)); (n == mapNote || n == mapNotePart) && fileExists(tripPath(outdir, name)) {
+				found[i] = true
+				return
 			}
+		}
+	})
+	var bare []string
+	for i, e := range es {
+		if found[i] {
+			bare = append(bare, e.Name())
 		}
 	}
 	if len(bare) == 0 {
+		return
+	}
+	if !onlineStreets() && len(offlinePacks()) == 0 {
+		logf("      %d map(s) without all their streets, which can't be had now. The next sync tries again, and so does opening one from the list of drives.", len(bare))
 		return
 	}
 	streetsDown.why = nil
@@ -200,7 +225,7 @@ func mendMaps() {
 		}
 	}
 	if left := len(bare) - better; left > 0 {
-		logf("      %d map(s) still without all their streets. The next sync tries again, and so does opening one from Index Drives.", left)
+		logf("      %d map(s) still without all their streets. The next sync tries again, and so does opening one from the list of drives.", left)
 	}
 }
 
@@ -666,6 +691,9 @@ func (m *mapLabels) takeRoute() {
 }
 
 func (m *mapLabels) take(x, y, w, h float64) {
+	if v := m.v; x > v.x+v.w || y > v.y+v.h || x+w < v.x || y+h < v.y {
+		return // no name goes there anyway
+	}
 	m.taken = append(m.taken, [4]float64{x, y, x + w, y + h})
 }
 

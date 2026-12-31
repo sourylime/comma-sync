@@ -98,6 +98,36 @@ func TestQuickScanMatchesFullScan(t *testing.T) {
 	check("left alone since", recheckEach+1)
 	check("remembered again", recheckEach)
 
+	must(t, os.WriteFile(video(6, "vertical (2)"), a, 0o644))
+	must(t, os.WriteFile(video(6, "wide_180"), a, 0o644))
+	must(t, os.WriteFile(video(6, "combined")+".part", a, 0o644)) // still being made
+	age(t, dir(6))
+	check("extra videos added", recheckEach+1)
+	extras := func() []string {
+		ds := listStitched()
+		return ds[slices.IndexFunc(ds, func(d Drive) bool { return d.Stamp == stamp(6) })].Extras
+	}
+	if got := extras(); !slices.Equal(got, []string{"vertical", "wide_180"}) {
+		t.Errorf("the extra videos are %q", got)
+	}
+	// What an older version remembered doesn't say which there are: the folder is looked at once more.
+	var c stitchedCache
+	readCacheJSON(stitchedCacheName, &c)
+	for d, m := range c.Folders {
+		m.Form, m.Extras = 0, nil
+		c.Folders[d] = m
+	}
+	writeCacheJSON(stitchedCacheName, c)
+	check("remembered by an older version", n)
+	check("and from then on", recheckEach)
+	must(t, os.Remove(video(6, "wide_180")))
+	must(t, os.Remove(video(6, "combined")+".part"))
+	must(t, os.Remove(video(6, "vertical (2)")))
+	age(t, dir(6))
+	if got := extras(); len(got) != 0 {
+		t.Errorf("deleted extra videos are listed: %q", got)
+	}
+
 	must(t, os.Remove(video(40, "wide")))
 	check("a video deleted", recheckEach+1)
 	must(t, os.WriteFile(video(41, "road")+".part", b, 0o644))

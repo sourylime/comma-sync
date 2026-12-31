@@ -34,41 +34,30 @@ struct CommaSyncApp: App {
 
     var body: some Scene {
         WindowGroup(appName, id: "main") {
-            ContentView()
+            RootView()
                 .environmentObject(model)
                 .environmentObject(model.runner)
                 .environmentObject(model.folders)
                 .environmentObject(model.maps)
+                .environmentObject(model.index)
+                .environmentObject(model.thumbs)
+                .environmentObject(model.auto)
+                .environmentObject(model.viewer)
         }
-        .defaultSize(width: 960, height: 640)
+        .defaultSize(width: 1060, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             // One main window: every window shows the same run, so a second adds nothing.
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) { PageButton(page: .settings, title: "Settings…", key: ",") }
+            CommandGroup(before: .toolbar) {
+                ForEach(Page.allCases) { PageButton(page: $0, title: $0.title, key: $0.key) }
+                Divider()
+            }
             CommandMenu("Sync") {
                 SyncMenuItems().environmentObject(model).environmentObject(model.runner)
             }
         }
-
-        Window("Drives", id: "drives") {
-            DrivesView()
-                .environmentObject(model)
-                .environmentObject(model.index)
-                .environmentObject(model.runner)
-                .environmentObject(model.folders)
-                .environmentObject(model.thumbs)
-        }
-        .defaultSize(width: 760, height: 640)
-        .windowResizability(.contentMinSize)
-
-        Settings {
-            SettingsView()
-                .environmentObject(model)
-                .environmentObject(model.auto)
-                .environmentObject(model.maps)
-        }
-        .defaultSize(width: 620, height: 800) // the longest page (Sync) fits without scrolling
-        .windowResizability(.contentMinSize)
 
         MenuBarExtra(isInserted: $showMenuBar) {
             MenuBarContent()
@@ -78,6 +67,21 @@ struct CommaSyncApp: App {
         } label: {
             MenuBarLabel().environmentObject(model.runner)
         }
+    }
+}
+
+// Goes to a page of the main window, and opens that if it was closed.
+struct PageButton: View {
+    let page: Page
+    let title: String
+    var key: KeyEquivalent?
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        let b = Button(title) {
+            AppModel.shared.page = page
+            if !bringForward("main") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        }
+        if let key { b.keyboardShortcut(key, modifiers: .command) } else { b }
     }
 }
 
@@ -111,21 +115,15 @@ struct MenuBarContent: View {
             Text(isBeta ? "\(appName) \(appVersion)" : "Idle")
         }
         Divider()
-        Button("Open \(appName)") { show("main") }
-        Button("Show Drives…") { show("drives") }
+        PageButton(page: .sync, title: "Open \(appName)")
+        PageButton(page: .drives, title: "Show Drives…")
         Divider()
         SyncMenuItems()
         Divider()
-        Button("Open Footage Folder") { NSWorkspace.shared.open(URL(fileURLWithPath: model.outputDir)) }
-        SettingsLink { Text("Settings…") }
+        Button("Open Footage Folder") { NSWorkspace.shared.open(URL(fileURLWithPath: model.outputDir, isDirectory: true)) }
+        PageButton(page: .settings, title: "Settings…")
         Divider()
         Button("Quit \(appName)") { NSApp.terminate(nil) }
-    }
-
-    // An open window comes forward; a second copy of the main window is never made.
-    private func show(_ id: String) {
-        if !bringForward(id) { openWindow(id: id); NSApp.activate(ignoringOtherApps: true) }
-        if id == "drives" { model.drivesOpened() }
     }
 }
 
@@ -136,8 +134,8 @@ struct SyncMenuItems: View {
 
     var body: some View {
         Button("Sync New") {
-            if model.syncOrder == .choose {
-                if !bringForward("drives") { openWindow(id: "drives") }
+            if model.syncOrder == .choose {  // the drives to put in order are shown in the window
+                if !bringForward("main") { openWindow(id: "main") }
                 model.drivesOpened()
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -145,8 +143,8 @@ struct SyncMenuItems: View {
         }
         .keyboardShortcut("s", modifiers: [.command, .shift])
         .disabled(runner.isRunning)
-        Button("Stop") { runner.cancel() }
+        Button(runner.isRunning && runner.cancelled ? "Stopping…" : "Stop") { runner.cancel() }
             .keyboardShortcut(".", modifiers: .command)
-            .disabled(!runner.isRunning)
+            .disabled(!runner.isRunning || runner.cancelled)
     }
 }

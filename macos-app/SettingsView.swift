@@ -1,31 +1,37 @@
 import SwiftUI
 import AppKit
 
-// Comma Sync ▸ Settings… (⌘,): how syncs run, automatic syncing, extras and display.
+// The Settings page (⌘,): how syncs run, automatic syncing, extras and display.
 struct SettingsView: View {
     @EnvironmentObject var maps: MapStore
-    var body: some View {
-        TabView {
-            SyncSettings().tabItem { Label("Sync", systemImage: "arrow.down.circle") }
-            ConnectionSettings().tabItem { Label("Connection", systemImage: "wifi") }
-            OutputSettings().tabItem { Label("Outputs", systemImage: "film") }
-            MapSettings().tabItem { Label(maps.old.isEmpty ? "Maps" : "Maps (\(maps.old.count))", systemImage: "map") }
-            DisplaySettings().tabItem { Label("Display", systemImage: "menubar.rectangle") }
-            AboutSettings().tabItem { Label("About", systemImage: "info.circle") }
-        }
-        .padding(.vertical, 8)
-        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
-        .background(ResizableWindow())
+    enum Part: String, CaseIterable, Identifiable {
+        case sync = "Sync", connection = "Connection", outputs = "Outputs", maps = "Maps", display = "Display", about = "About"
+        var id: String { rawValue }
     }
-}
+    @State private var part = Part.sync
 
-// macOS makes the Settings window a fixed size. This lets it be resized like the others.
-private struct ResizableWindow: NSViewRepresentable {
-    final class Finder: NSView {
-        override func viewDidMoveToWindow() { window?.styleMask.insert(.resizable) }
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $part) {
+                ForEach(Part.allCases) { p in
+                    Text(p == .maps && !maps.old.isEmpty ? "Maps (\(maps.old.count))" : p.rawValue).tag(p)
+                }
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620).padding(.horizontal, 20).padding(.top, 14)
+            Group {
+                switch part {
+                case .sync: SyncSettings()
+                case .connection: ConnectionSettings()
+                case .outputs: OutputSettings()
+                case .maps: MapSettings()
+                case .display: DisplaySettings()
+                case .about: AboutSettings()
+                }
+            }
+            .frame(maxWidth: 760, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    func makeNSView(context: Context) -> NSView { Finder() }
-    func updateNSView(_ view: NSView, context: Context) { view.window?.styleMask.insert(.resizable) }
 }
 
 private struct SyncSettings: View {
@@ -147,6 +153,7 @@ private struct DisplaySettings: View {
     @AppStorage("notifyEnabled") private var notifyEnabled = true
     @AppStorage("wifiTipDismissed") private var wifiTipDismissed = false
     @AppStorage("indexOnOpen") private var indexOnOpen = true
+    @AppStorage("viewerPlays") private var viewerPlays = true
 
     var body: some View {
         Form {
@@ -157,8 +164,11 @@ private struct DisplaySettings: View {
                 .onChange(of: appearance) { _, _ in Appearance.apply() }
             }
             Section {
-                Toggle("Reload the drives each time Index Drives is opened", isOn: $indexOnOpen)
+                Toggle("Reload the drives each time Drives is opened", isOn: $indexOnOpen)
                 Text("Looks through your footage folder and at your comma again, so the list is always current. Off: the list stays as it was until you click its reload button.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Start playing when a drive is opened", isOn: $viewerPlays)
+                Text("Off: the Viewer waits until you click its play button or the picture.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

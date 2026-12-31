@@ -14,14 +14,22 @@ import (
 	"time"
 )
 
+// untilGone runs a program that never ends by itself, until our end of its standard input closes. That
+// also happens when this process is killed, so that it isn't left running then.
+const untilGone = `trap : TERM INT HUP; "$0" "$@" </dev/null & cat >/dev/null; kill $! 2>/dev/null; wait`
+
 // discoverMDNS finds the comma by name via mDNS — no subnet scan, gentle on weak
 // WiFi, and it keeps working when the DHCP IP changes. The comma's avahi advertises
 // an _ssh._tcp service named like "comma SSH - tizi - [comma-XXXX]". Returns its
 // .local hostname, or "" if not found / no mDNS tool is available.
 func discoverMDNS() string {
 	if path, err := exec.LookPath("dns-sd"); err == nil { // macOS
-		cmd := exec.Command(path, "-B", "_ssh._tcp", "local")
+		cmd := exec.Command("/bin/sh", "-c", untilGone, path, "-B", "_ssh._tcp", "local")
 		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return ""
+		}
+		hold, err := cmd.StdinPipe()
 		if err != nil || cmd.Start() != nil {
 			return ""
 		}
@@ -42,7 +50,7 @@ func discoverMDNS() string {
 		case host = <-found:
 		case <-time.After(2 * time.Second):
 		}
-		_ = cmd.Process.Kill()
+		_ = hold.Close()
 		_ = cmd.Wait()
 		if host != "" {
 			return host + ".local"

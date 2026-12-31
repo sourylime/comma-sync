@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// New extra videos are made from a drive's finished individual videos. Its raw chunks are only
-// downloaded again when those can't be used.
+// A drive's finished individual videos are kept, and new extra videos are made from them. Its raw
+// chunks are only downloaded again when those can't be used.
 
 // finishedVideos is the folder name of a drive whose individual videos can be used as they are:
 // all the wanted cameras, all the footage, the same length, and with sound that lines up. When
@@ -71,9 +70,9 @@ func finishedVideos(route string, files []remoteFile) (stamp, why string) {
 
 // reuseFinished looks whether what is asked of a drive can be made from its finished videos,
 // and if so returns its folder's name. A trip map that is wanted too gets its small logs from
-// the comma by itself. Asked for with no extra video switched on, a drive is made all over.
+// the comma by itself.
 func reuseFinished(route, host string, port int) (stamp string) {
-	if len(wantedExtras(os.Getenv)) == 0 || localRouteLooksComplete(route) {
+	if localRouteLooksComplete(route) { // stitchVideos sees to it
 		return ""
 	}
 	if s := recordedStamp(route); s == "" || len(stitchedCameras(s)) == 0 {
@@ -99,7 +98,7 @@ func reuseFinished(route, host string, port int) (stamp string) {
 		}
 		return ""
 	}
-	logf("==> %s: its finished videos are used, so nothing has to be downloaded for the extra ones", route)
+	logf("==> %s: its finished videos are kept, so nothing has to be downloaded", route)
 	outdir := filepath.Join(rootDir(), stamp)
 	if withTrips() && len(files) > 0 && !trackIsCurrent(tripPath(outdir, stamp)) {
 		if err := fetchTrack(c, files, outdir, stamp); err != nil {

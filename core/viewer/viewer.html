@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drive</title>
+  <link rel="stylesheet" href="viewer.css" />
+</head>
+<body>
+  <section class="left">
+    <div class="stage" id="stage">
+      <div class="screen" id="screen"><span class="hidden" id="loading" role="status">Loading…</span></div>
+      <button class="btn hidden" id="ahead">Look ahead</button>
+      <small class="hidden" id="light" title="The full-quality video is too large to play smoothly in here. Its file stays as it is: open it from the list below, or watch it in a headset.">Lower quality in here, to play smoothly</small>
+      <div class="controls hidden" id="controls">
+        <div class="playbar">
+          <button class="plain" id="play"></button>
+          <button class="plain" id="back10" aria-label="Back 10 seconds" title="Back 10 seconds (←)"></button>
+          <button class="plain" id="on10" aria-label="On 10 seconds" title="On 10 seconds (→)"></button>
+          <span id="clock"></span><input type="range" id="seek" min="0" step="0.05" value="0" tabindex="-1" aria-label="Moment in the video" /><span id="long"></span>
+          <button class="plain hidden" id="aroundBtn" aria-pressed="true"></button>
+          <button class="plain" id="clipBtn" aria-label="Share a clip" title="Share a clip" aria-pressed="false"></button>
+          <button class="plain hidden" id="subsBtn" aria-label="Subtitles" title="Subtitles" aria-pressed="false"></button>
+          <button class="plain" id="speedBtn" aria-label="Speed" title="Speed"></button>
+          <button class="plain" id="sound"></button>
+          <button class="plain" id="full" aria-label="Full screen" title="Full screen (F)"></button>
+        </div>
+        <div class="chips" id="views" role="tablist"></div>
+      </div>
+    </div>
+    <div class="clip hidden" id="clip" role="group" aria-label="Share a clip">
+      <div class="cliprow"><b id="clipSpan"></b><small id="clipSub"></small><span class="gap"></span><button class="btn" id="clipBack" aria-label="Begin 1 second earlier">−1 s</button><button class="btn" id="clipOn" aria-label="Begin 1 second later">+1 s</button><button class="plain" id="clipNo" aria-label="Close" title="Close"></button></div>
+      <div class="cliprow"><span class="chips" id="clipLong"></span><span class="gap"></span><span class="chips" id="clipHow"></span></div>
+      <div class="cliprow"><small>Move the video to where the clip should begin. Play shows the clip.</small><span class="gap"></span><button class="btn primary" id="clipGo">Make Clip</button></div>
+    </div>
+    <div class="files" id="files"></div>
+    <small class="note" id="fileNote"></small>
+  </section>
+  <section class="right hidden" id="right">
+    <div class="mapbox" id="mapbox">
+      <canvas id="map"></canvas>
+      <span class="speed hidden"></span>
+      <button class="btn whole hidden">Whole trip</button>
+      <div class="zoom"><button class="btn in" aria-label="Closer">+</button><button class="btn out" aria-label="Further away">−</button></div>
+      <small class="credit"></small>
+    </div>
+    <small class="note" id="mapNote"></small>
+  </section>
+  <dialog id="subsMenu"><h1>Subtitles</h1><div class="picks" id="subsList"></div><div class="chips" id="subsSizes" aria-label="Size"></div><div class="keys"><button class="btn primary" id="subsDone">Done</button></div></dialog>
+  <dialog id="give"><h1 id="giveTitle"></h1><p id="giveText"></p><div class="meter hidden" id="giveBar"><i></i></div><div class="keys" id="giveKeys"></div></dialog>
+  <script type="module" src="drive.js"></script>
+</body>
+</html>

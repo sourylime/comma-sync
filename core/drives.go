@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,16 +36,6 @@ func stampFromEpoch(epoch int64) string {
 // many times over while staying small enough to pull off the comma for every drive.
 const qcamHeadBytes = 24 * 1024
 
-// hasAudioFile reports whether a file carries an audio stream. For a transport stream the
-// head of the file answers it outright, which keeps indexing quick; anything else — or a
-// head too short to be sure — falls through to ffprobe.
-func hasAudioFile(path string) bool {
-	if audio, known := tsFileHasAudio(path); known {
-		return audio
-	}
-	return ffprobeHasAudio(path)
-}
-
 // tsFileHasAudio answers from the head of a transport stream; known=false if it can't.
 func tsFileHasAudio(path string) (audio, known bool) {
 	if !strings.HasSuffix(path, ".ts") {
@@ -60,13 +51,14 @@ func tsFileHasAudio(path string) (audio, known bool) {
 	return tsHasAudio(buf[:n])
 }
 
-func ffprobeHasAudio(path string) bool {
+// ffprobeHasAudio asks ffprobe; known=false if it can't read the file, or isn't there.
+func ffprobeHasAudio(path string) (audio, known bool) {
 	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "a",
 		"-show_entries", "stream=codec_type", "-of", "csv=p=0", path).Output()
 	if err != nil {
-		return false
+		return false, false
 	}
-	return strings.Contains(string(out), "audio")
+	return strings.Contains(string(out), "audio"), true
 }
 
 // listDrives merges drives whose chunks are on this computer with drives still on
@@ -149,8 +141,15 @@ func mergeDrives(device, local, stitched []Drive) []Drive {
 	for _, d := range stitched {
 		doneStamps[d.Stamp] = true
 	}
-	trips := map[string]*tripSummary{}
+	trips, extras := map[string]*tripSummary{}, map[string][]string{}
+	sound := map[string]*bool{}
 	for _, d := range stitched {
+		// A video only gets a sound track when the drive has sound. One without may have been made
+		// with the microphone switched off, so that says nothing.
+		if d.HasAudio != nil && *d.HasAudio {
+			sound[d.Stamp] = d.HasAudio
+		}
+		extras[d.Stamp] = d.Extras
 		if d.Trip != nil {
 			trips[d.Stamp] = d.Trip
 		}
@@ -158,7 +157,10 @@ func mergeDrives(device, local, stitched []Drive) []Drive {
 	for i := range out {
 		if doneStamps[out[i].Stamp] {
 			out[i].Synced = true
-			out[i].Trip = trips[out[i].Stamp]
+			out[i].Trip, out[i].Extras = trips[out[i].Stamp], extras[out[i].Stamp]
+			if a := sound[out[i].Stamp]; a != nil {
+				out[i].HasAudio = a
+			}
 		}
 	}
 	for _, d := range stitched {
@@ -262,14 +264,14 @@ func listLocal() []Drive {
 	})
 
 	var drives []Drive
-	var lastQs []int     // per drive, its last segment that has an audio track (-1: none)
+	var qsegs [][]int    // per drive, its segments that have a qcamera.ts, the last one first
 	pins := loadStamps() // once: it sits in the footage folder too
 	for route, idx := range routeSegs {
 		sort.Slice(idx, func(i, j int) bool { return segNum(segs[idx[i]].name) < segNum(segs[idx[j]].name) })
 		var mtimes []int64
 		var sizeKB int64
 		camSet := map[string]bool{}
-		lastQ := -1
+		var qs []int
 		for _, i := range idx {
 			s := segs[i]
 			sizeKB += s.SizeKB
@@ -278,7 +280,7 @@ func listLocal() []Drive {
 				camSet[c] = true
 			}
 			if s.QCam {
-				lastQ = i // sorted ascending -> last wins
+				qs = append(qs, i)
 			}
 		}
 		var cams []string
@@ -299,26 +301,35 @@ func listLocal() []Drive {
 			Route: route, Stamp: stamp, Cameras: cams,
 			SizeKB: sizeKB, Segments: len(idx), Location: "local",
 		})
-		lastQs = append(lastQs, lastQ)
+		slices.Reverse(qs)
+		qsegs = append(qsegs, qs)
 	}
 	// No qcamera.ts here means the chunks were pulled without audio, not that the
 	// drive is silent — leave it unknown so the comma (or a later download) can say.
+	//
+	// The last segment that can be read answers for the drive. When the car is switched off
+	// the comma can leave an empty qcamera.ts in the very last one: that isn't an answer, and
+	// taking it for "no audio" put that on drives with sound in every other segment.
 	inParallel("", len(drives), func(i int) {
-		if lastQs[i] < 0 {
+		for _, q := range qsegs[i] {
+			s := &segs[q] // each drive's own
+			if s.Audio == nil {
+				a, known := tsFileHasAudio(filepath.Join(dir, s.name, "qcamera.ts"))
+				if !known {
+					continue
+				}
+				s.Audio = &a
+			}
+			drives[i].HasAudio = s.Audio
 			return
 		}
-		s := &segs[lastQs[i]] // each drive's own
-		if s.Audio == nil {
-			path := filepath.Join(dir, s.name, "qcamera.ts")
-			a, known := tsFileHasAudio(path)
-			if !known {
-				a = ffprobeHasAudio(path)
+		// Not one that could be read directly. ffprobe's answer isn't remembered.
+		for _, q := range qsegs[i] {
+			if a, known := ffprobeHasAudio(filepath.Join(dir, segs[q].name, "qcamera.ts")); known {
 				drives[i].HasAudio = &a
-				return // ffprobe may be missing, so its "no" isn't remembered
+				return
 			}
-			s.Audio = &a
 		}
-		drives[i].HasAudio = s.Audio
 	})
 
 	// Remember every segment as it is now, and forget those that are gone.

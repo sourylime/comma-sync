@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -133,7 +134,19 @@ func (v vrView) render(ctx context.Context, q vrQuality, outdir, stamp, suffix s
 		}
 		logf("      %s: making it again, in %s quality", v.what, q.id)
 	}
-	part := out + ".part"
+	size := int64(mp4Duration(inputs[0]) * float64(v.mbit(q)) * 1e6 / 8)
+	inputs, here, err := workInputs(ctx, inputs, size, pg)
+	if err != nil {
+		return extraFailed(ctx, v.name, out, stamp, err)
+	}
+	original := at
+	at = func(cam string) string {
+		if i := slices.Index(v.cams, cam); i >= 0 {
+			return inputs[i]
+		}
+		return original(cam)
+	}
+	part := workPart(out, here)
 	os.Remove(part)
 
 	// The audio travels with the ROAD camera (qcamera.ts is the road view), so the road
@@ -199,7 +212,7 @@ func (v vrView) render(ctx context.Context, q vrQuality, outdir, stamp, suffix s
 	// grow it without shifting mdat (which would invalidate the sample chunk offsets).
 	args = append(args, "-c:a", "copy", "-f", "mp4", part)
 
-	err := runFFmpegProgress(ctx, args, mp4Duration(inputs[0]), 0, v.name, pg)
+	err = runFFmpegProgress(ctx, args, mp4Duration(inputs[0]), 0, v.name, pg)
 	if err := extraRenderOK(err, part, inputs, maxShift); err != nil {
 		return extraFailed(ctx, v.name, out, stamp, err)
 	}
@@ -207,7 +220,7 @@ func (v vrView) render(ctx context.Context, q vrQuality, outdir, stamp, suffix s
 		// The picture is still right; players just can't tell by themselves what it is.
 		logf("      %s: metadata injection skipped (%v) — set the projection to equirectangular in your viewer", v.what, err)
 	}
-	if err := os.Rename(part, out); err != nil {
+	if err := deliver(part, out, v.name); err != nil {
 		return extraFailed(ctx, v.name, out, stamp, err)
 	}
 	logf("      %s, %dx%d, headset-ready: %s", v.what, w, h, filepath.Base(out))

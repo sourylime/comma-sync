@@ -17,7 +17,26 @@ pub fn quiet(program: impl AsRef<OsStr>) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(own) = std::env::var("APPDIR").ok().filter(|d| d.starts_with('/')) {
+        for (name, value) in std::env::vars_os() {
+            match value.to_str().and_then(|v| outside(&own, v)) {
+                Some(v) if v.is_empty() => cmd.env_remove(name),
+                Some(v) => cmd.env(name, v),
+                None => continue,
+            };
+        }
+        cmd.env_remove("GTK_THEME").env("APPDIR", own); // the theme is the AppImage's choice, not the user's
+    }
     cmd
+}
+
+/// A list of folders without the AppImage's own ones, or None if it has none of them. An AppImage puts
+/// its libraries first for all that it starts, and the system's own programs, ffmpeg for one, don't run with those.
+#[cfg(any(target_os = "linux", test))]
+fn outside(own: &str, list: &str) -> Option<String> {
+    let inside = |p: &str| Path::new(p).starts_with(own);
+    list.split(':').any(inside).then(|| list.split(':').filter(|p| !p.is_empty() && !inside(p)).collect::<Vec<_>>().join(":"))
 }
 
 /// Waits for a fire-and-forget child on its own thread, so it doesn't linger as a zombie.
@@ -65,6 +84,33 @@ pub fn browse_path(path: &Path) {
     reap(Command::new("explorer").arg(path).spawn());
     #[cfg(not(target_os = "windows"))]
     browse(&path.to_string_lossy());
+}
+
+/// Show a file in the file manager, picked out where it can do that.
+pub fn show_file(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads this by its own rules, so it is written the way it wants it. No name can have a " in it.
+        reap(Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn());
+    }
+    #[cfg(target_os = "macos")]
+    reap(quiet("open").arg("-R").arg(path).spawn());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let folder = path.parent().unwrap_or(path).to_path_buf();
+        let Ok(address) = Url::from_file_path(path) else { return browse_path(&folder) };
+        std::thread::spawn(move || {
+            let asked = quiet("dbus-send")
+                .args(["--session", "--print-reply", "--reply-timeout=3000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+                .arg(format!("array:string:{}", address.as_str().replace(',', "%2C")))
+                .arg("string:")
+                .output();
+            if !asked.is_ok_and(|o| o.status.success()) {
+                browse_path(&folder);
+            }
+        });
+    }
 }
 
 /// Open the update banner's page in the default browser. Nothing but this project's GitHub
@@ -450,6 +496,16 @@ mod login {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_of_the_system_dont_get_an_appimages_libraries() {
+        let own = "/tmp/.mount_CommaX";
+        assert_eq!(outside(own, "/tmp/.mount_CommaX/usr/lib/:/tmp/.mount_CommaX/lib:"), Some(String::new()));
+        assert_eq!(outside(own, "/tmp/.mount_CommaX//usr/share:/usr/share:/opt/share").as_deref(), Some("/usr/share:/opt/share"));
+        for left in ["/usr/bin:/bin", "", "unix:path=/run/bus", "/tmp/.mount_CommaXY/usr", "/home/you/Comma Sync.AppImage"] {
+            assert_eq!(outside(own, left), None, "{left}");
+        }
+    }
 
     #[test]
     fn only_this_projects_github_opens() {

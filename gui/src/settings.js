@@ -1,7 +1,7 @@
-// The Settings window: how syncs run, automatic syncing, extras and display.
-import { $, agoText, bind, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, reopen, say, set, setBar, show } from "./common.js";
+// The Settings page: how syncs run, automatic syncing, extras and display.
+import { $, agoText, bind, diskText, el, emit, get, info, install, invoke, listen, onSetting, onWindows, openPage, reopen, say, set, setBar, show } from "./common.js";
 
-for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "indexOnOpen", "tray", "taskbar", "notifyOn", "wifiTip", "autoUpdate", "oneClick", "theme"]) bind(id);
+for (const id of ["atRiskFirst", "allFirst", "commaAddress", "limitSpeed", "autoSync", "trips", "mapStyle", "mapStreets", "extrasCodec", "indexOnOpen", "tray", "taskbar", "notifyOn", "wifiTip", "viewerPlays", "autoUpdate", "oneClick", "theme"]) bind(id);
 
 // ---- tabs ----------------------------------------------------------------------
 const tabs = [...document.querySelectorAll("[role=tab]")];
@@ -20,7 +20,6 @@ tabs.forEach((t, i) => {
     if (to && to !== t) { open(to); to.focus(); }
   };
 });
-addEventListener("keydown", (e) => { if (e.key === "Escape") invoke("close_window"); });
 
 // ---- sync ----------------------------------------------------------------------
 const orders = [...document.querySelectorAll("[name=syncOrder]")];
@@ -60,7 +59,7 @@ $("login").onchange = async () => {
 };
 
 // ---- maps to use without the internet ------------------------------------------
-// The main window downloads them (main.js), so that this one can be closed meanwhile.
+// The Sync page downloads them (main.js).
 let places = [], byId = new Map(), inside = new Map(), free = 0, asked = 0;
 let asking = false, askedAt = 0, noAnswer = false; // whether there are newer maps
 let maps = { now: "", share: null, detail: "", waiting: [], problem: "" };
@@ -259,7 +258,7 @@ $("check").onclick = async () => {
     const oneClick = get("oneClick") && !$("oneClick").disabled;
     $("get").textContent = oneClick ? "Update…" : "Download";
     $("get").onclick = oneClick
-      ? async () => { await invoke("show_main_window"); emit("do", { action: "update" }); }
+      ? async () => { await openPage("sync"); emit("do", { action: "update" }); }
       : () => invoke("open_url", { url: r.url });
     show("get", true);
   }

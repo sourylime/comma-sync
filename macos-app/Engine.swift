@@ -126,6 +126,15 @@ struct CoreEvent: Decodable {
 
 // MARK: - Running the core
 
+// Something that goes on beside the main work, with a bar of its own: a finished video that is copied to
+// its folder while the next is made, or the next drive's videos coming in.
+struct SideWork: Equatable, Identifiable {
+    let id: String      // out or in
+    let text: String
+    let share: Double
+    let rate: Double?
+}
+
 private struct Job { let route: String?; let args: [String] }
 
 // Runs the core and streams its output. Owned by the app, not a window: closing the window
@@ -142,6 +151,7 @@ final class SyncRunner: ObservableObject {
     @Published var stepDetail = ""
     @Published var kind = RunStep.Kind.download
     @Published var rateMBps: Double? = nil
+    @Published var side: [SideWork] = []
     @Published var batchLabel = ""
     @Published var currentRoute: String? = nil
     @Published var batchRoutes: [String] = []
@@ -165,8 +175,11 @@ final class SyncRunner: ObservableObject {
 
     var driveCounter: String {
         guard batchTotal > 0, driveIndex > 0 else { return "" }
-        return (drivePhase == "extras" ? "Extra video " : drivePhase == "maps" ? "Map " : "Drive ") + "\(driveIndex)/\(batchTotal)"
+        return "\(countedWord) \(driveIndex)/\(batchTotal)"
     }
+    // What the core is counting. Extra videos that come right after their drive aren't counted by
+    // themselves: the number is still the drive's.
+    var countedWord: String { drivePhase == "extras" ? "Extra video" : drivePhase == "maps" && kind == .maps ? "Map" : "Drive" }
     var tallyText: String {
         if drivePhase == "download" { return "\(transferredRoutes.count) transferred" }
         let watchable = readyRoutes.union(doneRoutes).count
@@ -183,7 +196,11 @@ final class SyncRunner: ObservableObject {
     private var erroredRoutes: Set<String> = []
     private var routeCount = 0
     private var pending: [Job] = []
-    private(set) var cancelled = false
+    @Published private(set) var cancelled = false
+    // What an automatic sync has to know afterwards (AutoSync.ran).
+    private(set) var leftRecording = false  // a drive was still being written, and left out
+    private(set) var unfinished = false     // something didn't arrive or couldn't be made
+    private var automatic = false
     private(set) var env: [String: String] = [:]
     private(set) var runArgs: [String] = []
     // The core's standard input: settings switched during the run go down it, one JSON line
@@ -191,6 +208,7 @@ final class SyncRunner: ObservableObject {
     private var control: FileHandle?
     private var liveSent: [String: String] = [:]
     private var onFinish: (() -> Void)?
+    var onExtra: ((_ route: String, _ kind: String) -> Void)?  // an extra video is in its folder
 
     // The visible log keeps the last lines only; the whole run goes to a file. A log that
     // grew without limit was re-laid out in full on every event, which over a long run
@@ -202,7 +220,7 @@ final class SyncRunner: ObservableObject {
     private var logFile: FileHandle?
     private let io = DispatchQueue(label: "commasync.runner.io")
 
-    func start(args: [String], routes: [String], env: [String: String], onFinish: (() -> Void)? = nil) {
+    func start(args: [String], routes: [String], env: [String: String], automatic: Bool = false, onFinish: (() -> Void)? = nil) {
         guard !isRunning else { return }
         guard FileManager.default.fileExists(atPath: Paths.core) else {
             append("ERROR: the comma-sync core wasn't found at:\n\(Paths.core)")
@@ -216,6 +234,8 @@ final class SyncRunner: ObservableObject {
         kind = args.first == "maps" ? .maps : .download
         self.onFinish = onFinish
         cancelled = false
+        self.automatic = automatic
+        leftRecording = false; unfinished = false
         batchTotal = routes.count
         driveIndex = 0
         drivePhase = ""
@@ -231,6 +251,7 @@ final class SyncRunner: ObservableObject {
         statusLine = ""
         driveDoneBytes = 0; driveTotalBytes = 0; runTotalBytes = 0; runDoneBytes = 0; completedBytes = 0
         linkWiFi = false
+        side = []
         busyMessage = nil
         lines = []
         logText = ""
@@ -281,6 +302,7 @@ final class SyncRunner: ObservableObject {
         guard !cancelled, !pending.isEmpty else {
             isRunning = false
             currentRoute = nil
+            side = []
             append(cancelled ? "\n— stopped —" : "\n— all done —")
             if !cancelled && busyMessage == nil { notifyRunFinished() }
             finishRun()
@@ -368,6 +390,7 @@ final class SyncRunner: ObservableObject {
             busyMessage = "Another Comma Sync run is already working on this footage folder. Wait for it to finish (or stop it in the app that started it), then try again."
         }
         if let r = job.route, !cancelled, status != 0 { failedRoutes.insert(r) }
+        if status != 0 || !erroredRoutes.isSubset(of: doneRoutes) { unfinished = true }
         currentRoute = nil
         proc = nil
         control = nil
@@ -397,17 +420,21 @@ final class SyncRunner: ObservableObject {
                 let said = ev.message ?? ""
                 stepDetail = ""
                 switch ev.phase {
+                case "check":  // there may be nothing to do: the steps stay as they are
+                    progress = nil; rateMBps = nil
+                    statusLine = said + "…"
+                    stepTitle = said
                 case "stitch":
                     progress = nil; rateMBps = nil
                     statusLine = "Stitching video…"
                     stepTitle = "Stitching the videos"
-                    if kind != .extras { kind = .stitch }
+                    kind = afterMaps ? .extras : .stitch
                 case "analyze":
                     rateMBps = nil
                     progress = share
                     statusLine = (said.isEmpty ? "Analyzing" : said) + "…"
                     stepTitle = said.isEmpty ? "Checking the footage" : said.prefix(1).uppercased() + said.dropFirst()
-                    if kind != .extras { kind = .stitch }  // some extra videos need the footage looked at again
+                    kind = afterMaps ? .extras : .stitch  // some extra videos need the footage looked at again
                 case "render":
                     rateMBps = nil
                     progress = share
@@ -468,11 +495,19 @@ final class SyncRunner: ObservableObject {
                 batchLabel = drivePhase == "extras" && !readyRoutes.isEmpty
                     ? driveCounter + " — the individual videos are ready to watch" : driveCounter
                 if let m = ev.message, !m.isEmpty { append("==> " + m) }
+            case "extra":
+                if let r = ev.route, let k = ev.phase, !k.isEmpty { onExtra?(r, k) }
+            case "side":
+                let id = ev.phase ?? ""
+                var all = side.filter { $0.id != id }
+                if let m = ev.message, !m.isEmpty { all.append(SideWork(id: id, text: m, share: (ev.percent ?? 0) / 100, rate: ev.rateMBps)) }
+                all.sort { $0.id > $1.id }  // what goes out first
+                if all != side { side = all }
             case "link":
                 linkWiFi = ev.phase == "wifi"
             case "log", "done":
                 if kind != .maps { progress = nil }  // maps come so quickly that the bar would only flicker
-                if let m = ev.message, !m.isEmpty { append(m) }
+                if let m = ev.message, !m.isEmpty { append(m); if m.contains(": still recording") { leftRecording = true } }
             case "error":
                 if let m = ev.message { append("!! " + m) }
                 if let r = ev.route, !r.isEmpty { erroredRoutes.insert(r) }
@@ -480,6 +515,7 @@ final class SyncRunner: ObservableObject {
                 if let m = ev.message, !m.isEmpty { append(m) }
                 if ev.phase == "download", let total = ev.total, total > 0 {
                     let got = ev.index ?? 0
+                    if got < total { unfinished = true }
                     var body = "\(got) of \(total) drive\(total == 1 ? "" : "s") downloaded"
                     if got < total { body += " — \(total - got) didn't finish and will be picked up next sync" }
                     if got > 0 { body += ". Stitching continues." }
@@ -493,6 +529,8 @@ final class SyncRunner: ObservableObject {
             }
         }
     }
+
+    private var afterMaps: Bool { kind == .maps || kind == .extras }
 
     // "road video (1/3)", "individual videos: road 42% · wide 37%" or "combined video", as a
     // heading and the rest.
@@ -527,6 +565,7 @@ final class SyncRunner: ObservableObject {
             return
         }
         if done == 0 && failed == 0 {
+            if automatic { return }  // nobody asked, and there is nothing to say
             Notifier.shared.post(title: "Sync finished", body: "There were no new drives to stitch.")
             return
         }
@@ -539,6 +578,10 @@ final class SyncRunner: ObservableObject {
     // scratch), and only force it after a grace period.
     func cancel(then: (() -> Void)? = nil) {
         guard isRunning else { then?(); return }
+        if cancelled {  // it is stopping already
+            if let then { let prev = onFinish; onFinish = { prev?(); then() } }
+            return
+        }
         cancelled = true
         pending.removeAll()
         append("\n==> Stopping…")

@@ -50,12 +50,12 @@ func TestFinishedVideosAreReused(t *testing.T) {
 	expect("old sound", two, false)
 	expect("old sound, but they're all there is", nil, true)
 
-	// Without an extra video to make, being asked again means making the drive again.
+	// Being asked again doesn't mean making them again, whether or not there is an extra video to make.
 	for _, k := range []string{"WITH_COMBINED", "WITH_360", "WITH_VERTICAL"} {
 		t.Setenv(k, "0")
 	}
-	if s := reuseFinished(route, "", 0); s != "" {
-		t.Errorf("reused %q", s)
+	if s := reuseFinished(route, "", 0); s != stamp {
+		t.Errorf("made again: %q", s)
 	}
 	t.Setenv("WITH_COMBINED", "1")
 	if s := reuseFinished(route, "", 0); s != stamp || strings.Contains(s, "/") {

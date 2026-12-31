@@ -20,13 +20,14 @@ The apps for macOS, Linux and Windows all run the same engine, a single program 
 | `comma-sync sync` | Download new drives and stitch them |
 | `comma-sync batch <route…>` | Process several drives in one run (all transfers, then all stitches) |
 | `comma-sync download <route>` | Download one drive's chunks only, no stitching |
-| `comma-sync restitch <route>` | Re-stitch one drive (re-downloads anything missing) |
+| `comma-sync restitch <route>` | Make the videos one drive doesn't have yet; good ones are kept (re-downloads anything missing) |
 | `comma-sync maps <drive...>` | Make the trip maps of finished drives again, from their `.gpx` tracks. A drive without a good one gets it from the GPS logs still on the comma |
 | `comma-sync map-regions` | The states and countries there are offline maps of, and which are here (JSON) |
 | `comma-sync get-maps <region...>` | Download their maps, from [VersaTiles](https://versatiles.org). `usa` stands for all its states, `world` for everything. A stopped download goes on where it was. `updates` stands for every map here that there is a newer one of |
 | `comma-sync map-updates` | Ask whether there are newer maps than the ones here. `map-regions` then says `"old": true` for those |
 | `comma-sync drop-maps <region...>` | Remove them |
 | `comma-sync tripmap <drive folder>` | Draw a drive's map from its `.gpx` track, and print where it is (JSON) |
+| `comma-sync viewer` | What the apps show a drive with: its videos and its map. Prints an address that only works on this computer and is new every time; add `?drive=<drive folder>`. It runs until it is stopped |
 | `comma-sync pictures <folder> <route>=<name>…` | Save a small still of drives that are still on the comma, as `<name>.jpg` |
 | `comma-sync space <folder…>` | Room left on the drives those folders are on (JSON) |
 | `comma-sync video-format` | Whether this computer makes H.264 or H.265 faster, in seconds for a short test |
@@ -42,7 +43,7 @@ The apps bring the program along:
 
 Add `--json` to `sync`/`batch`/`restitch` for a machine-readable progress stream.
 `batch --skip-synced` passes over drives already synced (what **Download All** uses);
-without it, `batch` re-stitches what it's given. When an extra video is asked for and a drive's
+without it, `batch` makes what each drive it's given doesn't have yet. When an extra video is asked for and a drive's
 individual videos are complete, those are used and nothing is downloaded. `batch` keeps the order the drives are given
 in, for both the downloads and the renders.
 
@@ -67,7 +68,9 @@ The apps have their own settings and don't need these.
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ROOT` | `./Comma Footage` | Where stitched videos go |
-| `CHUNKS_DIR` | `ROOT/Raw HEVC Chunks` | Where raw chunks are kept |
+| `CHUNKS_DIR` | `ROOT/Raw HEVC Chunks` | Where raw chunks are kept, and extra videos while they are made ("Temporary files" in the apps) |
+| `EXTRAS_LOCAL` | _(auto)_ | Whether extra videos are made in `CHUNKS_DIR` and then copied to `ROOT`, instead of right in `ROOT`. By default when `ROOT` is on a network drive and `CHUNKS_DIR` isn't; `0` or `1` decides it |
+| `EXTRAS_COPY_LIMIT` | _(none)_ | Cap the rate of each of those copies (`8m` = 8 MB/s), to leave some of the network to others |
 | `CLEAN_RAW` | `0` | `1` = delete a drive's chunks once every requested output is verified |
 
 **What gets made**

@@ -624,17 +624,10 @@ func combineVideo(ctx context.Context, outdir, stamp, suffix string, pg *progres
 	// combined export in the folder, including "__combined (2).mp4" variants.) If a
 	// same-layout combined exists but is older than the per-camera videos (they were
 	// re-stitched), rebuild it in place rather than leaving it stale.
-	out := ""
-	existing, _ := filepath.Glob(filepath.Join(outdir, stamp+"__combined*.mp4"))
-	for _, m := range existing {
-		if combinedLayoutTag(m) == layout {
-			if outputFresh(m, inputs) {
-				logf("      combined [%s] already rendered — skipped re-encode: %s", layout, filepath.Base(m))
-				return nil
-			}
-			out = m // stale same-layout combined — rebuild it
-			break
-		}
+	out, fresh := combinedThere(outdir, stamp, layout, inputs)
+	if fresh {
+		logf("      combined [%s] already rendered — skipped re-encode: %s", layout, filepath.Base(out))
+		return nil
 	}
 
 	var fc string
@@ -650,7 +643,12 @@ func combineVideo(ctx context.Context, outdir, stamp, suffix string, pg *progres
 	if out == "" {
 		out = freeVariantPath(outdir, stamp, "combined")
 	}
-	part := out + ".part"
+	size := int64(mp4Duration(inputs[0]) * 14e6 / 8)
+	inputs, here, err := workInputs(ctx, inputs, size, pg)
+	if err != nil {
+		return extraFailed(ctx, "combined video", out, stamp, err)
+	}
+	part := workPart(out, here)
 	os.Remove(part)
 	args := []string{"-y", "-loglevel", "error"}
 	for _, p := range inputs {
@@ -671,15 +669,26 @@ func combineVideo(ctx context.Context, outdir, stamp, suffix string, pg *progres
 	// Stamp the layout so a later run can tell what's in this file without re-parsing it.
 	args = append(args, "-c:a", "copy", "-movflags", "+faststart",
 		"-metadata", "comment=csync-layout="+layout, "-f", "mp4", part)
-	err := runFFmpegProgress(ctx, args, mp4Duration(inputs[0]), 0, "combined video", pg)
+	err = runFFmpegProgress(ctx, args, mp4Duration(inputs[0]), 0, "combined video", pg)
 	if err := extraRenderOK(err, part, inputs, 0); err != nil {
 		return extraFailed(ctx, "combined video", out, stamp, err)
 	}
-	if err := os.Rename(part, out); err != nil {
+	if err := deliver(part, out, "combined video"); err != nil {
 		return extraFailed(ctx, "combined video", out, stamp, err)
 	}
 	logf("      combined (%d cams, %s): %s", len(inputs), layout, filepath.Base(out))
 	return nil
+}
+
+// combinedThere is the drive's combined video in this layout, if it has one, and whether it is up to date.
+func combinedThere(outdir, stamp, layout string, inputs []string) (path string, fresh bool) {
+	existing, _ := filepath.Glob(filepath.Join(outdir, stamp+"__combined*.mp4"))
+	for _, m := range existing {
+		if combinedLayoutTag(m) == layout {
+			return m, outputFresh(m, inputs)
+		}
+	}
+	return "", false
 }
 
 // extraRenderOK is the success test every extra output must pass before its .part is
@@ -700,7 +709,9 @@ func extraRenderOK(ffErr error, part string, inputs []string, shiftSecs float64)
 // missing file keeps maybeCleanChunks from deleting the chunks needed to remake it.
 // One that was stopped on purpose didn't fail, so nothing is reported.
 func extraFailed(ctx context.Context, kind, out, stamp string, err error) error {
+	orEnd()
 	os.Remove(out + ".part")
+	os.Remove(workPath(out) + ".part")
 	if ctx.Err() != nil {
 		return errExtraStopped
 	}
@@ -709,29 +720,46 @@ func extraFailed(ctx context.Context, kind, out, stamp string, err error) error 
 	return fmt.Errorf("%s", msg)
 }
 
-// stitchRoute makes everything asked for from one drive: its individual videos, then the
-// extra ones. A run over several drives does the two apart (run.go).
+// stitchRoute makes everything asked for from one drive: its individual videos, its map, then the
+// extra videos. A run over several drives does the two apart (run.go).
 func stitchRoute(route string) error {
-	at, err := stitchVideos(route, false)
+	at, err := stitchVideos(route)
 	if err != nil {
 		return err
 	}
+	makeTrip(at.segs, at.outdir, at.stamp)
 	_, err = renderExtras(wantedExtras(os.Getenv), at.outdir, at.stamp, "", nil)
+	dropWork(at.outdir)
+	for waitSent(context.Background()) {
+	}
+	if _, failed := unsent(at.outdir); len(failed) > 0 {
+		err = errors.Join(err, fmt.Errorf("%s couldn't be copied to the drive's folder", strings.Join(failed, " and ")))
+	}
 	return err
 }
 
 // stitched is where a drive's individual videos are.
 type stitched struct {
 	route, outdir, stamp string
-	reused               bool // they were there already
+	reused               bool     // they were there already
+	segs                 []string // the raw footage they are made of, if it is here
 }
 
 // stitchVideos makes a drive's individual videos, one per camera: it joins each camera's
 // chunks and adds the microphone's sound when there is any. Videos that are already there
-// and up to date are kept when keep is set, or when extras are wanted, which only need them;
-// without either, being asked again means making them again.
-func stitchVideos(route string, keep bool) (stitched, error) {
-	dir := chunksDir()
+// and good are kept, however the drive was asked for: making them again gives the same videos,
+// and every extra video would count as older than what it is made of and be made again too.
+func stitchVideos(route string) (stitched, error) {
+	at, cams, kept, err := findVideos(route)
+	if err != nil || kept {
+		return at, err
+	}
+	return makeVideos(at, cams)
+}
+
+// findVideos looks at what there is of a drive, and whether its individual videos can stay as they are
+// (kept). Otherwise cams are the cameras to make them of. It makes nothing.
+func findVideos(route string) (at stitched, cams []string, kept bool, err error) {
 	curRoute = route // so the extra-output renderers tag progress with this drive
 	segs := localSegs(route)
 	if len(segs) == 0 {
@@ -746,20 +774,19 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 			if len(wantedExtras(os.Getenv)) == 0 && !hasTrack {
 				logf("      nothing to rebuild — turn on a combined, 360/180 or vertical video first")
 			}
-			makeTrip(nil, outdir, route) // the map only needs the track that is there
-			return stitched{route, outdir, route, true}, nil
+			return stitched{route: route, outdir: outdir, stamp: route, reused: true}, nil, true, nil
 		}
-		return stitched{}, fmt.Errorf("no local chunks for %s", route)
+		return at, nil, false, fmt.Errorf("no local chunks for %s", route)
 	}
-	cams := camerasOf(segs)
+	cams = camerasOf(segs)
 	if len(cams) == 0 {
-		return stitched{}, fmt.Errorf("no camera files for %s", route)
+		return at, nil, false, fmt.Errorf("no camera files for %s", route)
 	}
 	stamp := routeStamp(route, segs)
 	outdir := filepath.Join(rootDir(), stamp)
-	at := stitched{route: route, outdir: outdir, stamp: stamp}
+	at = stitched{route: route, outdir: outdir, stamp: stamp, segs: segs}
 	if err := os.MkdirAll(outdir, 0o755); err != nil {
-		return at, err
+		return at, nil, false, err
 	}
 
 	// If the per-camera videos are already in the output folder, reuse them: don't
@@ -767,41 +794,44 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 	// renders one only if a combined with the CURRENT layout isn't already present, so
 	// switching the primary/secondary/tertiary and re-running produces the new layout
 	// (as a new export) instead of silently doing nothing or overwriting the old one.
-	if keep || len(wantedExtras(os.Getenv)) > 0 {
-		allExist := true
-		for _, cam := range cams {
-			p := filepath.Join(outdir, stamp+"__"+labelFor(cam)+".mp4")
-			// Reuse only if the existing video is valid AND was stitched from the same
-			// number of segments we have now — otherwise it's stale/partial (e.g. more
-			// chunks were downloaded since) and must be re-stitched.
-			if !mp4OK(p) || individualSegs(p) != len(segs) {
-				allExist = false
-				break
-			}
-			// Built by an older audio path — re-stitch so the fix actually lands.
-			if withAudio() && !individualAudioCurrent(p) {
-				logf("      %s was stitched by an older audio version — re-stitching it so the sound lines up", filepath.Base(p))
-				allExist = false
-				break
-			}
+	allExist := true
+	for _, cam := range cams {
+		p := filepath.Join(outdir, stamp+"__"+labelFor(cam)+".mp4")
+		// Reuse only if the existing video is valid AND was stitched from the same
+		// number of segments we have now — otherwise it's stale/partial (e.g. more
+		// chunks were downloaded since) and must be re-stitched.
+		if !mp4OK(p) || individualSegs(p) != len(segs) {
+			allExist = false
+			break
 		}
-		// Refuse to reuse angles that are already out of step with each other — that's
-		// what makes a composite show the same moment twice. Re-stitching them is the
-		// only way to fix it, so fall through and rebuild.
-		if allExist {
-			if spread, long, short := angleSpread(outdir, stamp, "", cams); spread > 0.5 {
-				logf("      existing angles are %.1fs apart (%s vs %s) — re-stitching them so the composites line up",
-					spread, long, short)
-				allExist = false
-			}
-		}
-		if allExist {
-			logf("==> %s: individual videos already exist", stamp)
-			makeTrip(segs, outdir, stamp)
-			at.reused = true
-			return at, nil
+		// Built by an older audio path — re-stitch so the fix actually lands.
+		if withAudio() && !individualAudioCurrent(p) {
+			logf("      %s was stitched by an older audio version — re-stitching it so the sound lines up", filepath.Base(p))
+			allExist = false
+			break
 		}
 	}
+	// Refuse to reuse angles that are already out of step with each other — that's
+	// what makes a composite show the same moment twice. Re-stitching them is the
+	// only way to fix it, so fall through and rebuild.
+	if allExist {
+		if spread, long, short := angleSpread(outdir, stamp, "", cams); spread > 0.5 {
+			logf("      existing angles are %.1fs apart (%s vs %s) — re-stitching them so the composites line up",
+				spread, long, short)
+			allExist = false
+		}
+	}
+	if allExist {
+		logf("==> %s: individual videos already exist", stamp)
+		at.reused = true
+		return at, cams, true, nil
+	}
+	return at, cams, false, nil
+}
+
+// makeVideos makes them from the raw footage.
+func makeVideos(at stitched, cams []string) (stitched, error) {
+	dir, route, segs, stamp, outdir := chunksDir(), at.route, at.segs, at.stamp, at.outdir
 
 	// Work out where any camera's chunks are missing or short. Those stretches get
 	// frozen frames rather than being skipped, so every angle stays the same length and
@@ -953,7 +983,6 @@ func stitchVideos(route string, keep bool) (stitched, error) {
 	if !ok {
 		return at, fmt.Errorf("stitch failed for %s", route)
 	}
-	makeTrip(segs, outdir, stamp)
 	return at, nil
 }
 
